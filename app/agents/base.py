@@ -1,0 +1,177 @@
+"""Contracts every agent architecture shares.
+
+The run orchestrator builds one ``RunContext`` per run and hands it to the chosen
+``ResearchArchitecture``. Architectures differ only in control flow; models,
+tools, budgets, recording and guardrails come from the context, which keeps the
+comparison between architectures fair (requirement N11).
+
+The protocols below are implemented in later phases:
+``ModelGateway`` (Phase 6), ``ResearchTools`` (Phase 6), ``StepRecorder`` (Phase 4).
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
+from typing import Any, Protocol, TypeVar, runtime_checkable
+
+from pydantic import BaseModel
+
+from app.domain.report import ResearchReport
+from app.domain.run_state import RunPhase
+from app.guardrails.base import GuardrailPipeline
+from app.llm.routing import ModelRole
+
+T = TypeVar("T", bound=BaseModel)
+
+
+# --------------------------------------------------------------------------- budget
+
+
+@dataclass(frozen=True, slots=True)
+class Budget:
+    max_steps: int = 12
+    max_searches: int = 15
+    max_llm_calls: int = 40
+    max_tokens: int = 200_000
+    deadline_seconds: float = 300.0
+
+    def __post_init__(self) -> None:
+        for name in ("max_steps", "max_searches", "max_llm_calls", "max_tokens", "deadline_seconds"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive")
+
+
+@dataclass(slots=True)
+class Usage:
+    llm_calls: int = 0
+    searches: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    est_cost_usd: float = 0.0
+
+    @property
+    def tokens(self) -> int:
+        return self.tokens_in + self.tokens_out
+
+
+class BudgetExceeded(Exception):
+    """Raised when a limit is reached. Architectures catch it and synthesize early;
+    it is not a run failure."""
+
+    def __init__(self, limit: str) -> None:
+        super().__init__(f"{limit} budget exhausted")
+        self.limit = limit
+
+
+class BudgetTracker:
+    def __init__(self, budget: Budget, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self.budget = budget
+        self.usage = Usage()
+        self._clock = clock
+        self._started = clock()
+
+    def elapsed(self) -> float:
+        return self._clock() - self._started
+
+    def _fractions_used(self) -> dict[str, float]:
+        b, u = self.budget, self.usage
+        return {
+            "llm_calls": u.llm_calls / b.max_llm_calls,
+            "searches": u.searches / b.max_searches,
+            "tokens": u.tokens / b.max_tokens,
+            "deadline": self.elapsed() / b.deadline_seconds,
+        }
+
+    def remaining_fraction(self) -> float:
+        """Share of the tightest limit still available, 0–1. Feeds the model router."""
+        return max(0.0, 1.0 - max(self._fractions_used().values()))
+
+    def check(self) -> None:
+        """Raise ``BudgetExceeded`` for the first limit that is used up."""
+        for limit, used in self._fractions_used().items():
+            if used >= 1.0:
+                raise BudgetExceeded(limit)
+
+    def record_llm_call(self, tokens_in: int, tokens_out: int, cost_usd: float = 0.0) -> None:
+        self.usage.llm_calls += 1
+        self.usage.tokens_in += tokens_in
+        self.usage.tokens_out += tokens_out
+        self.usage.est_cost_usd += cost_usd
+
+    def record_search(self) -> None:
+        self.usage.searches += 1
+
+
+# --------------------------------------------------------------------------- collaborators
+
+
+@runtime_checkable
+class ModelGateway(Protocol):
+    """AI gateway: callers pass a role; routing, fallback and accounting happen inside."""
+
+    async def chat(
+        self, role: ModelRole, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None = None
+    ) -> Any: ...
+
+    async def structured(self, role: ModelRole, messages: list[dict[str, Any]], schema: type[T]) -> T: ...
+
+
+@runtime_checkable
+class ResearchTools(Protocol):
+    async def search(self, query: str) -> list[Any]: ...
+
+    async def read(self, source: Any, *, question: str) -> None:
+        """Fetch a source and store evidence notes for ``question``."""
+        ...
+
+    def notes_for(self, question: str | None = None) -> list[Any]: ...
+
+
+@runtime_checkable
+class StepRecorder(Protocol):
+    def step(
+        self, step_type: str, name: str, input: dict[str, Any] | None = None
+    ) -> AbstractAsyncContextManager[Any]: ...
+
+
+PhaseCallback = Callable[[RunPhase], Awaitable[None]]
+PlanSaver = Callable[[dict[str, Any], str], Awaitable[int]]   # (plan, reason) -> version
+
+
+# --------------------------------------------------------------------------- context
+
+
+@dataclass(slots=True)
+class RunContext:
+    run_id: uuid.UUID
+    query: str
+    budget: BudgetTracker
+    llm: ModelGateway
+    tools: ResearchTools
+    recorder: StepRecorder
+    guardrails: GuardrailPipeline
+    set_phase: PhaseCallback
+    save_plan: PlanSaver
+    limitations: list[str] = field(default_factory=list)
+
+    def add_limitation(self, text: str) -> None:
+        if text not in self.limitations:
+            self.limitations.append(text)
+
+
+# --------------------------------------------------------------------------- architecture
+
+
+@runtime_checkable
+class ResearchArchitecture(Protocol):
+    name: str                          # registry key: "react" | "plan_parallel" | "critique"
+    description: str
+    control_flow: str                  # who decides the next step, in one line
+    model_roles: Sequence[ModelRole]   # roles this architecture calls, for /architectures
+    allowed_tools: frozenset[str]      # enforced by the tool_allowlist guardrail
+
+    async def run(self, ctx: RunContext) -> ResearchReport: ...

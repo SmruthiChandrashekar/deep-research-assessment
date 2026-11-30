@@ -59,7 +59,27 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 1. **Postgres-backed job queue with a separate worker process** instead of FastAPI `BackgroundTasks`. `BackgroundTasks` runs inside the API process: a restart loses in-flight runs, CPU or blocking work slows the API, and you can't scale workers independently. A `jobs` table polled with `FOR UPDATE SKIP LOCKED` is durable and horizontally scalable, and it needs no infrastructure beyond the Postgres you already run. Celery or Redis would add a broker for no gain at this scale.
 2. **One trace per run**: the API stores the W3C `traceparent` on the job row, and the worker continues that trace, so Jaeger shows a single tree from submit to final report.
 3. **A common `ResearchArchitecture` interface** with a shared tool layer, so the three architectures differ only in control flow. That keeps the comparison fair.
-4. **Provider-agnostic LLM gateway** with retries, rate limiting, token accounting and a `fake` provider for tests and keyless demos.
+4. **AI gateway with a model router**: callers name a role (planner, worker, notes, critic, synthesizer, judge) and the router picks the model, with retries, rate limiting, token and cost accounting, and a `fake` provider for tests and keyless demos.
+5. **Fallback providers with circuit breakers**: each role has an ordered provider chain; a breaker per provider skips a failing one for 30 s.
+6. **API gateway layer** as in-process middleware: request IDs, optional API-key auth, per-client rate limiting, body-size limit, idempotency keys, one error format.
+7. **Layered guardrails** at input, runtime and output, each returning allow / flag / redact / block.
+8. **Run orchestrator** that alone owns the run lifecycle and state transitions; architectures plug in as strategies.
+9. **Monitoring beyond traces**: OpenTelemetry metrics at `/metrics`, logs correlated by `trace_id`, documented SLOs and alert rules.
+10. **Model Context Protocol (MCP)** in both directions: an MCP-compatible tool registry so agents can use allowlisted MCP servers, and the platform exposed as an MCP server over the same services as REST.
+
+### AI system design building blocks
+
+| Building block | What it does here | Designed in | Built in |
+|---|---|---|---|
+| API gateway | Request ID, auth, rate limit, size limit, idempotency, RFC 7807 errors | `docs/ARCHITECTURE.md` §4, ADR 007 | Phase 5 |
+| Guardrails | Input hygiene and injection flagging; budgets, tool allowlist, SSRF, source fencing; report schema and citation checks | §8, ADR 006 | Phases 5–7 (contract in Phase 2) |
+| Run orchestrator | Validated state machine, deadline, cancellation, output guardrails, persistence, evaluation trigger | §6 | Phase 5 (state machine in Phase 2) |
+| Agent orchestration | Architecture B's planner-plus-workers pattern; A and C as alternatives | `docs/ARCHITECTURES.md` | Phase 7 |
+| Model router | Role-based model choice, economy mode near budget end, judge-independence check | §7.1, ADR 003 | Phase 6 (policy in Phase 2) |
+| Fallback providers | Ordered chains per role, circuit breakers, search fallback, fake providers | §7.2, ADR 003/004 | Phase 6 (breaker in Phase 2) |
+| Observability and monitoring | One trace per run; metrics catalogue; correlated logs; SLOs; alerts; optional Prometheus + Grafana | §9, ADR 002 | Phase 8 |
+| MCP (outbound) | Tool registry in MCP's shape; native and MCP providers; server allowlist; MCP output fenced | §16, ADR 008 | Phase 6 (registry in Phase 2) |
+| MCP (inbound) | `FastMCP` server at `/mcp` and over stdio: start, status, result, compare, list; report and trace resources | §16, ADR 008 | Phase 10 (after graded work) |
 
 ---
 
@@ -76,7 +96,8 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
   4. Should `/compare` run architectures concurrently or sequentially, given free-tier rate limits? *(Assumption: concurrent with a per-provider rate limiter; configurable.)*
   5. Is polling enough, or is push notification (webhook or SSE) wanted? *(Assumption: polling, with an optional `callback_url` as a stretch goal.)*
   6. Should the report be Markdown, structured JSON, or both? *(Assumption: both. Structured JSON is the source of truth, and Markdown is rendered from it.)*
-  7. Is authentication or multi-tenancy in scope? *(Assumption: no; an API-key header stub is documented as an extension point.)*
+  7. Is authentication or multi-tenancy in scope? *(Assumption: optional API-key check at the gateway layer, off by default.)*
+  8. Are there content rules for queries? *(Assumption: guardrails for hygiene, prompt injection and citation validity; no topic-based refusals.)*
 - Create `docs/ASSUMPTIONS.md` with a table: *Ambiguity → Assumption → Why → Impact if wrong*. Update it as you build.
 
 **Deliverables:** `REQUIREMENTS.md`, `ASSUMPTIONS.md`, the sent email (keep a copy in `docs/clarifications.md` along with any replies).
@@ -90,13 +111,14 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 **Goal:** Lock the design before building, so the code follows a plan the reviewer can read.
 
 **Tasks**
-- Write `docs/ARCHITECTURE.md` with the component diagram, the request lifecycle sequence diagram (submit → enqueue → claim → plan → gather → synthesize → persist → evaluate), and the run state machine:
+- Write `docs/ARCHITECTURE.md` with the component diagram (API gateway layer, run orchestrator, AI gateway with model router and fallback, guardrails, observability), the request lifecycle sequence diagram (submit → enqueue → claim → plan → gather → synthesize → persist → evaluate), and the run state machine. Statuses use the brief's exact names, with a separate `phase` field while running:
   ```
-  queued → planning → researching → synthesizing → completed
-        ↘︎            ↘︎             ↘︎
-                         failed / cancelled / timed_out
+  queued → planning → running → done
+     ↘︎         ↘︎         ↘︎
+            failed / cancelled          (worker lost: planning/running → queued)
+  phase while running: researching | replanning | critiquing | synthesizing
   ```
-- Write the ADRs (one page each): `001-postgres-job-queue.md`, `002-opentelemetry-jaeger.md`, `003-llm-gateway-abstraction.md`, `004-search-provider.md`, `005-evaluation-method.md`.
+- Write the ADRs (one page each): `001-postgres-job-queue.md`, `002-opentelemetry-observability.md`, `003-ai-gateway-router-fallback.md`, `004-search-provider.md`, `005-evaluation-method.md`, `006-layered-guardrails.md`, `007-in-process-api-gateway.md`.
 - Pin down the **three architectures** in `docs/ARCHITECTURES.md`. The control flow must differ structurally:
 
 | | A. ReAct single agent | B. Planner + parallel workers | C. Draft-critique-revise |
@@ -108,9 +130,10 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 | Stops when | The agent calls `finish` or the budget is exhausted | All workers return | The critic score passes the threshold or max iterations is reached |
 | Expected profile | Cheapest, adaptive, can get stuck in loops | Fastest wall clock, broadest coverage, highest token cost | Slowest, best grounding, most LLM calls |
 
-- Define the shared contracts: a `ResearchArchitecture` protocol (`name`, `description`, `async run(ctx) -> ResearchReport`), a `RunContext` (query, budget, recorder, tools, tracer), and a `Budget` (max_steps, max_searches, max_llm_calls, max_tokens, deadline).
+- Define the shared contracts: a `ResearchArchitecture` protocol (`name`, `description`, `control_flow`, `model_roles`, `allowed_tools`, `async run(ctx) -> ResearchReport`), a `RunContext` (query, budget tracker, AI gateway, tools, recorder, guardrails, phase callback), and a `Budget` (max_steps, max_searches, max_llm_calls, max_tokens, deadline).
+- Write the pure-logic contracts with unit tests: run state machine, budget tracker, routing policy, circuit breaker, guardrail pipeline, report model.
 
-**Deliverables:** `ARCHITECTURE.md`, `ARCHITECTURES.md` (draft), five ADRs.
+**Deliverables:** `ARCHITECTURE.md`, `ARCHITECTURES.md` (draft), seven ADRs, contract modules with tests.
 **Exit criteria:** You can explain the whole system on one diagram in 2 minutes.
 **Interview talking point:** "The three architectures share tools and budgets and differ only in control flow, so the comparison isolates architecture rather than tooling."
 
@@ -203,6 +226,9 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 | GET | `/research` | Stretch: paginated list of runs, filterable by status and architecture |
 
 **Tasks**
+- **API gateway layer** (`app/gateway/`), as middleware in this order: request ID, 16 KB body limit, optional `X-API-Key` auth (`API_KEYS`), per-client token-bucket rate limiting (stricter on `POST`), idempotency keys, error mapping.
+- **Input guardrails** (`query_hygiene` blocks, `prompt_injection_heuristic` flags) run after schema validation and before any write.
+- **Run orchestrator** (`app/orchestrator/`): the only code that changes run status, always through `ensure_transition`; builds the `RunContext`, enforces deadline and cancellation, runs output guardrails, saves the report.
 - Errors use RFC 7807 `application/problem+json` through a global exception handler. Unknown architecture → 422; unknown id → 404.
 - Worker loop (`app/worker/main.py`):
   - Claims a job atomically: `UPDATE jobs SET status='running', locked_by=:w, locked_at=now() WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_after<=now() ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`.
@@ -211,7 +237,7 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
   - Handles SIGTERM gracefully: stop claiming, finish or release in-flight jobs.
   - Uses `LISTEN/NOTIFY` (optional) to wake idle workers immediately instead of waiting for the next poll.
 - Every agent and tool call is truly async (`httpx.AsyncClient`, async LLM SDKs). No blocking calls on the event loop; wrap any unavoidable sync library in `asyncio.to_thread`.
-- Enforce the overall run deadline with `asyncio.timeout(...)`, which yields status `timed_out` and keeps the partial trace.
+- Enforce the overall run deadline with `asyncio.timeout(...)`, which yields status `failed` with error code `deadline_exceeded` and keeps the partial trace.
 - When the last run of a comparison finishes, lock the comparison row, check that all its runs are terminal, and enqueue `evaluate_comparison`. This avoids a race between workers.
 
 **Deliverables:** All endpoints, the worker, the reaper, and OpenAPI docs at `/docs` with examples.
@@ -228,6 +254,10 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 - An `LLMClient` interface with `complete(messages, schema=None, tools=None)` and providers for Groq (fast agent loops), Gemini (judge, and as a different model family from the generator), OpenRouter (fallback), and **Fake** (deterministic, for tests and keyless demos). Check each provider's current free-tier models and limits before you pick defaults.
 - Structured output: validate JSON responses against Pydantic models and repair-retry once on validation failure.
 - `tenacity` retries with exponential backoff and jitter on 429 and 5xx, honouring `Retry-After`. Use a per-provider token-bucket rate limiter, per-call timeouts and a fallback provider chain.
+- **Model router** (`app/llm/routing.py`, policy written in Phase 2): every call names a role; the router returns ordered targets, switches `worker`/`notes` to economy models when under 20% of budget remains, and skips providers whose breaker is open. Record `router.role`, `router.fallback_used` and `router.economy` on the span.
+- **Circuit breakers** (`app/llm/circuit_breaker.py`, written in Phase 2): one per provider, opening after 5 consecutive failures for 30 s. Client errors (4xx except 429) fail fast and never trigger a fallback.
+- **Runtime guardrails:** `tool_allowlist`, `ssrf_guard`, `source_fencing`, `repeat_action`, and budget checks before every LLM call and search.
+- **MCP tool providers:** register native search and fetch in the `ToolRegistry` (written in Phase 2), and add an `McpToolProvider` using the official `mcp` Python SDK client for servers listed in `MCP_SERVERS`. Each call is a `tool.mcp.call` span; output is fenced like web text; one breaker per server.
 - Record tokens in/out, latency and model for every call, both as a step row and as span attributes.
 - Keep prompts as versioned files (`agents/prompts/*.md` with a `PROMPT_VERSION`) so evaluations reference the exact prompt used.
 
@@ -310,7 +340,9 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 - On failure, call `span.record_exception` and set error status, so failed runs light up red in Jaeger.
 - `asyncio.gather` keeps context through `contextvars`; verify that the parallel worker spans nest correctly.
 - Optional extra: a second OTLP exporter to Arize Phoenix or Langfuse for an LLM-specific UI. This is a config change only, which is a nice demonstration of vendor neutrality.
-- Optional metrics: run duration histogram, token counters, and queue depth.
+- **Monitoring:** OpenTelemetry metrics exposed at `/metrics` (catalogue in `docs/ARCHITECTURE.md` §9.2): request latency, queue depth and wait, runs by status and error code, run duration, LLM calls, latency, tokens and cost by provider and role, fallbacks, breaker state, guardrail actions.
+- JSON logs carrying `request_id`, `trace_id`, `span_id` and `run_id`.
+- An optional `monitoring` compose profile with Prometheus, a provisioned Grafana dashboard, and `monitoring/alerts.yml` (queue backlog, failure rate, open breaker, fallback rate, guardrail blocks). Document the SLOs from §9.4 in the README.
 
 **Deliverables:** Instrumented code and a README section with screenshots: "Open http://localhost:16686 → service `deep-research-worker` → find the trace by `run_id`".
 **Exit criteria:** One run renders as one connected trace tree in Jaeger. `/research/{id}/trace` returns the `trace_id` and a deep link.
@@ -371,6 +403,7 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 - `docs/EVALUATION.md`: the method, bias controls, benchmark results and their limitations.
 - `docs/ASSUMPTIONS.md` and `docs/clarifications.md`: the questions asked, answers received and assumptions made.
 - `docs/AI_USAGE.md` (short): where you used AI assistants and, more importantly, what you **reviewed, rejected or corrected**. The brief says this judgment is what gets evaluated.
+- **MCP server (only after every graded item is done):** a `FastMCP` server at `/mcp` and over stdio with `start_research`, `get_research_status`, `get_research_result`, `compare_architectures` and `list_architectures`, plus report and trace resources, calling the same services as REST. Add a README section with a Claude Desktop config snippet.
 - "Future work": a Redis or Arq queue at scale, SSE streaming of progress, auth and tenancy, a vector cache of sources, and human-feedback evaluation.
 
 **Postman and curl**
