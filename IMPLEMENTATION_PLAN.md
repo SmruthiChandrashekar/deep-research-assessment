@@ -13,8 +13,8 @@
 | 3 Project foundation | Done | Verified with `docker compose up`: all services healthy, `/ready` follows the DB, 57 tests pass |
 | 4 Data model and persistence | Done | 10 tables, migration `0001` (round-trip and drift checked), repositories, recorder, seed; compose runs migrations before api/worker; 88 tests pass |
 | 5 API, gateway layer, orchestrator, worker | Done | All 8 endpoints, gateway middleware, guardrails, orchestrator, queue worker with reaper; placeholder LangGraph graphs run end to end; 145 tests; verified with curl in Docker |
-| 6 AI gateway and tool layer | Next | |
-| 7 Agent architectures (LangGraph) | | |
+| 6 AI gateway and tool layer | Done | LangChain gateway (routing, retry, fallback, breakers, budgets, recording), search/fetch/verified notes, MCP tools, offline fake model; 184 tests; `make smoke` exercises the chain |
+| 7 Agent architectures (LangGraph) | Next | |
 | 8 Observability and monitoring | | |
 | 9 Evaluation and comparison | | |
 | 10 Hardening, docs, Postman, MCP server, submission | | |
@@ -289,7 +289,16 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 
 ---
 
-## Phase 6: AI gateway and tool layer
+## Phase 6: AI gateway and tool layer ✅
+
+**What was built:** `app/llm/` (`models.py` policy from settings and model factory, `gateway.py` routed chain, `callbacks.py` recording handler, `errors.py` retry classification, `fake.py` offline model, `schema_example.py`), `app/tools/` (`search.py`, `fetch.py`, `notes.py`, `research_tools.py`, `mcp.py`, `fake_web.py`), `app/guardrails/runtime.py` (source fencing), `app/runtime.py` (per-process runtime, per-run view), and `scripts/tool_smoke.py`. The worker builds the runtime at startup and every run gets a real gateway and tools. Decisions found during the build:
+- **Retries and fallback stay LangChain primitives, with our classification.** `with_retry` takes a predicate (`is_retryable`), but `with_fallbacks` only takes exception types, so a small wrapper turns an exhausted target into `ProviderUnavailable`, and the chain falls back only on that. Client errors (400, auth) therefore fail fast instead of being repeated on another provider.
+- **The fake model goes through the real paths.** It implements `bind_tools`, and answers the forced tool call that `with_structured_output` makes with values built from the JSON Schema, quoting sentences from the fenced source text, so offline evidence notes pass the verbatim-quote check.
+- **Budget enforcement in the callback** (`on_chat_model_start`, `raise_error=True`), so even raw `chat_model(role)` use from graph nodes cannot overspend.
+- **Notes are verified, not trusted:** a note whose quote is not in the page is dropped and the drop is recorded as a `guardrail.quote_check` step.
+- **Recorder gained `begin`/`end`** alongside `step()`, because callbacks receive separate start and end events.
+- **Fallback chain composition:** the primary `LLM_PROVIDER`, then every other provider with a key; the fake provider is never a silent fallback for a real one. The worker exits with code 4 if the judge would share the writers' model family.
+- **MCP test uses a real stdio server** (`tests/fixtures/mcp_echo_server.py`) whose output contains a fake `</source>` tag, proving the fencing; it is in the integration group because each call starts the server process.
 
 **Goal:** Reliable, rate-limit-aware, cost-accounted models and tools that every architecture shares.
 

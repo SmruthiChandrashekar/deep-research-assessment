@@ -46,8 +46,11 @@ from app.domain.report import ResearchReport
 from app.domain.run_state import FailureCode, InvalidTransition, RunPhase, RunStatus, is_terminal
 from app.guardrails.base import GuardrailPipeline, Stage
 from app.guardrails.output import output_guardrails
+from app.llm.errors import ProviderUnavailable
 from app.orchestrator.collaborators import UnavailableModelGateway, UnavailableTools
+from app.runtime import ResearchRuntime
 from app.services import comparisons as comparison_service
+from app.tools.search import SearchUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -62,13 +65,11 @@ class RunOrchestrator:
         sessions: async_sessionmaker[AsyncSession],
         *,
         cancel_poll_seconds: float = 2.0,
-        llm: ModelGateway | None = None,
-        tools: ResearchTools | None = None,
+        runtime: ResearchRuntime | None = None,
     ) -> None:
         self.sessions = sessions
         self.cancel_poll_seconds = cancel_poll_seconds
-        self.llm: ModelGateway = llm or UnavailableModelGateway()
-        self.tools: ResearchTools = tools or UnavailableTools()
+        self.runtime = runtime
 
     # ------------------------------------------------------------------ public
 
@@ -121,12 +122,26 @@ class RunOrchestrator:
 
         recorder = await RunRecorder.open(run_id, self.sessions, attempt=attempt)
         tracker = BudgetTracker(budget)
+        llm: ModelGateway
+        tools: ResearchTools
+        if self.runtime is not None:
+            llm, tools = self.runtime.for_run(
+                run_id=run_id,
+                recorder=recorder,
+                tracker=tracker,
+                sessions=self.sessions,
+                allowed_tools=architecture.allowed_tools,
+                architecture=architecture_name,
+                question=query,
+            )
+        else:
+            llm, tools = UnavailableModelGateway(), UnavailableTools()
         ctx = RunContext(
             run_id=run_id,
             query=query,
             budget=tracker,
-            llm=self.llm,
-            tools=self.tools,
+            llm=llm,
+            tools=tools,
             recorder=recorder,
             guardrails=GuardrailPipeline(),
             set_phase=self._phase_setter(run_id),
@@ -148,6 +163,10 @@ class RunOrchestrator:
                 FailureCode.DEADLINE_EXCEEDED,
                 f"Deadline of {budget.deadline_seconds:.0f} s reached.",
                 usage=self._usage(tracker),
+            )
+        except (ProviderUnavailable, SearchUnavailable) as exc:
+            return await self._fail(
+                run_id, FailureCode.PROVIDER_UNAVAILABLE, str(exc), usage=self._usage(tracker)
             )
         except Exception as exc:
             if await self._current_status(run_id) is RunStatus.CANCELLED:

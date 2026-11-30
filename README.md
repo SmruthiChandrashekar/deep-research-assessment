@@ -8,12 +8,13 @@ PostgreSQL and traced with OpenTelemetry.
 **Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) ·
 LangGraph · LangChain · OpenTelemetry · uv
 
-> **Status:** Phases 1–5 done. The full API, gateway layer, guardrails,
-> orchestrator and queue worker run end to end. The three architectures currently
-> run as **placeholder LangGraph graphs** (real graph shapes, stub nodes, no model
-> or search calls, clearly labelled in each report); real models and tools arrive
-> in Phase 6 and real node logic in Phase 7. See
-> [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+> **Status:** Phases 1–6 done. The API, gateway layer, guardrails, orchestrator,
+> queue worker, AI gateway (LangChain models with routing, retries, fallback and
+> circuit breakers) and tools (search, safe fetch, verified evidence notes, MCP)
+> all work. The three architectures still run as **placeholder LangGraph graphs**
+> (real graph shapes, stub nodes that make no model or search calls, clearly
+> labelled in each report) until Phase 7 wires their nodes to the gateway and
+> tools. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Design at a glance
 
@@ -128,7 +129,44 @@ All settings come from environment variables (or `.env`), validated at startup b
 | `LOG_JSON` | `true` | `false` for human-readable local logs |
 
 The API needs only a database. The worker checks the provider keys at startup and
-exits with a clear message naming any missing key.
+exits with a clear message naming any missing key. It also refuses to start if the
+judge model would come from the same model family as the writing models.
+
+## Models and tools
+
+Agents never name a model. They ask the AI gateway ([app/llm/](app/llm/)) for a
+**role**, and the routing policy built from your settings picks the models:
+
+| Role | Used for | Tier |
+|------|----------|------|
+| `planner`, `critic`, `synthesizer` | Planning, critiquing, writing the report | Strong model of `LLM_PROVIDER` |
+| `worker`, `notes` | Agent decisions, evidence notes | Fast model of `LLM_PROVIDER` |
+| `judge` | Comparing architectures (Phase 9) | `JUDGE_PROVIDER`, a different model family |
+
+Every other provider with a key becomes a fallback. Each provider gets a few
+retries on transient errors only (rate limits, timeouts, 5xx); client errors fail
+fast. A provider that keeps failing is skipped for `BREAKER_RESET_SECONDS`. Close to
+the end of a run's budget, `worker` and `notes` switch to the fast model. Every
+model call is recorded as a step with model, tokens and estimated cost.
+
+Tools ([app/tools/](app/tools/)):
+
+- **Search:** Tavily, falling back to DuckDuckGo; results cached per query.
+- **Fetch:** only public http(s) addresses (redirects re-checked), size and time
+  limits, main text extracted with trafilatura.
+- **Evidence notes:** each page becomes a few claims with a quote; notes whose
+  quote is not found in the page are dropped.
+- **MCP:** servers named in `MCP_SERVERS` (for example `fetch`) add their tools to
+  agents through `langchain-mcp-adapters`; their output is fenced as untrusted data.
+
+Offline mode (`LLM_PROVIDER=fake JUDGE_PROVIDER=fake SEARCH_PROVIDER=fake`, the
+compose default without `.env`) uses a deterministic fake model and a fake web
+on `example.org`, through exactly the same code paths. To try the tool chain on its
+own:
+
+```bash
+make smoke q="How do heat pumps perform in cold climates?"
+```
 
 ## Development
 
@@ -154,4 +192,4 @@ keys. Pre-commit runs ruff and gitleaks before every commit.
 | [docs/clarifications.md](docs/clarifications.md) | Questions sent to the hiring team and their answers |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: components, lifecycle, gateways, router, guardrails, observability, MCP |
 | [docs/ARCHITECTURES.md](docs/ARCHITECTURES.md) | The three agent architectures, their LangGraph graphs and expected tradeoffs |
-| [docs/adr/](docs/adr/README.md) | Architecture decision records 001–009 |
+| [docs/adr/](docs/adr/README.md) | Architecture decision records 001–010 |

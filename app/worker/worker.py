@@ -23,6 +23,7 @@ from app.db import repositories as repo
 from app.domain.enums import JobStatus, JobType
 from app.domain.run_state import FailureCode, InvalidTransition, RunStatus
 from app.orchestrator.orchestrator import RunOrchestrator
+from app.runtime import ResearchRuntime
 from app.services import comparisons as comparison_service
 from app.worker import queue
 
@@ -42,13 +43,14 @@ class Worker:
         sessions: async_sessionmaker[AsyncSession],
         orchestrator: RunOrchestrator | None = None,
         *,
+        runtime: ResearchRuntime | None = None,
         worker_id: str | None = None,
         retry_base_delay_seconds: float = 10.0,
     ) -> None:
         self.settings = settings
         self.sessions = sessions
         self.orchestrator = orchestrator or RunOrchestrator(
-            sessions, cancel_poll_seconds=settings.cancel_poll_seconds
+            sessions, cancel_poll_seconds=settings.cancel_poll_seconds, runtime=runtime
         )
         self.worker_id = worker_id or default_worker_id()
         self.retry_base_delay_seconds = retry_base_delay_seconds

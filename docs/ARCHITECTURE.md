@@ -262,6 +262,18 @@ flowchart LR
     cb2 -- open --> err
 ```
 
+**As built (Phase 6).** `app/llm/models.py` turns settings into the routing
+policy and builds one LangChain model per target with a shared per-provider
+`InMemoryRateLimiter` (SDK retries disabled). `app/llm/gateway.py` composes the
+chain per call: `bind_tools` / `with_structured_output` on each target,
+`with_retry` on transient errors only (`app/llm/errors.py`), a wrapper that turns
+an exhausted target into `ProviderUnavailable`, then `with_fallbacks` on that
+error. `app/llm/callbacks.py` records each call as an `llm.chat` step and span,
+updates usage and cost, enforces the budget before the call, and feeds the
+breakers. `app/llm/fake.py` is a deterministic tool-calling model that answers
+structured-output calls with values built from the JSON Schema
+(`app/llm/schema_example.py`), so offline runs use the same code paths.
+
 ### 7.1 Model router
 
 The routing policy maps each role to an ordered list of model targets
@@ -348,6 +360,7 @@ flowchart LR
 | `mcp_server_allowlist` | runtime | block | MCP tool providers connect only to servers listed in `MCP_SERVERS` |
 | `ssrf_guard` | runtime | block | Fetch targets must be http(s) and resolve to public IPs; redirects re-checked |
 | `source_fencing` | runtime | redact | Web text and MCP tool output are wrapped in `<source>` delimiters and stripped of text that imitates those delimiters |
+| `quote_check` | runtime | redact | Evidence notes whose quote is not found in the fetched page are dropped (`app/tools/notes.py`) |
 | `repeat_action` | runtime | flag | The same search or read repeated within a run (loop detection in architecture A) |
 | `report_schema` | output | block | The report parses into the report model with at least two sections |
 | `citation_validity` | output | redact | Removes `[n]` markers that point to sources the run never retrieved, and counts them |

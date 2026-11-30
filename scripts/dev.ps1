@@ -8,9 +8,9 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet('help', 'install', 'up', 'down', 'logs', 'ps', 'api', 'worker', 'migrate', 'migration',
-                 'seed', 'lint', 'format', 'typecheck', 'test', 'test-integration', 'check')]
+                 'seed', 'smoke', 'lint', 'format', 'typecheck', 'test', 'test-integration', 'check')]
     [string]$Task = 'help',
-    # Message for 'migration', e.g. ./scripts/dev.ps1 migration "add evaluations index"
+    # Message for 'migration' or the question for 'smoke', e.g. ./scripts/dev.ps1 smoke "heat pumps"
     [Parameter(Position = 1)]
     [string]$Message = ''
 )
@@ -39,6 +39,7 @@ switch ($Task) {
         Invoke-Step "uv run alembic revision --autogenerate -m `"$Message`""
     }
     'seed'             { Invoke-Step 'uv run python -m scripts.seed' }
+    'smoke'            { Invoke-Step "uv run python -m scripts.tool_smoke `"$Message`"" }
     'lint'             { Invoke-Step 'uv run ruff check .'; Invoke-Step 'uv run ruff format --check .' }
     'format'           { Invoke-Step 'uv run ruff format .'; Invoke-Step 'uv run ruff check --fix .' }
     'typecheck'        { Invoke-Step 'uv run mypy' }

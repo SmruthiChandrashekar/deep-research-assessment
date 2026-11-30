@@ -1,15 +1,16 @@
-"""Model gateway and tools available to a run.
-
-Until Phase 6 builds the LangChain-based AI gateway and the tool layer, runs get
-these stand-ins. They satisfy the contracts in ``app/agents/base.py`` and fail
-loudly if anything calls them; the Phase 5 placeholder graphs never do.
+"""Stand-ins used when a run has no AI gateway or tools (unit tests, or an
+orchestrator built without a runtime). They satisfy the contracts in ``app/agents/base.py`` and fail
+loudly if anything calls them.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, NoReturn, TypeVar
 
-from langchain_core.language_models import BaseChatModel
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.runnables import Runnable
 from pydantic import BaseModel
 
 from app.llm.routing import ModelRole
@@ -22,19 +23,21 @@ class NotConfiguredYet(RuntimeError):
 
 
 def _missing(what: str) -> NoReturn:
-    raise NotConfiguredYet(f"{what} is not available yet; it arrives in Phase 6")
+    raise NotConfiguredYet(f"{what} is not configured for this run (no research runtime)")
 
 
 class UnavailableModelGateway:
-    def chat_model(self, role: ModelRole) -> BaseChatModel:
+    def chat_model(
+        self, role: ModelRole, *, tools: Sequence[Any] | None = None
+    ) -> Runnable[LanguageModelInput, BaseMessage]:
         _missing(f"the model gateway ({role.value})")
 
     async def chat(
-        self, role: ModelRole, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None = None
-    ) -> Any:
+        self, role: ModelRole, messages: LanguageModelInput, *, tools: Sequence[Any] | None = None
+    ) -> AIMessage:
         _missing(f"the model gateway ({role.value})")
 
-    async def structured(self, role: ModelRole, messages: list[dict[str, Any]], schema: type[T]) -> T:
+    async def structured(self, role: ModelRole, messages: LanguageModelInput, schema: type[T]) -> T:
         _missing(f"the model gateway ({role.value})")
 
 
@@ -42,7 +45,7 @@ class UnavailableTools:
     async def search(self, query: str) -> list[Any]:
         _missing("web search")
 
-    async def read(self, source: Any, *, question: str) -> None:
+    async def read(self, source: Any, *, question: str) -> list[Any]:
         _missing("page reading")
 
     def notes_for(self, question: str | None = None) -> list[Any]:

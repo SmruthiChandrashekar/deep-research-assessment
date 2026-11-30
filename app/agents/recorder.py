@@ -76,6 +76,46 @@ class StepHandle:
     attributes: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class OpenStep:
+    """A step that has started and not yet ended."""
+
+    handle: StepHandle
+    parent: uuid.UUID | None
+    seq: int
+    step_type: StepType
+    name: str
+    node: str | None
+    input: dict[str, Any]
+    started_at: datetime
+    t0: float
+    span: trace.Span
+
+    def row(self, status: StepStatus, *, error: str | None = None, finished: bool = False) -> ResearchStep:
+        span_context = self.span.get_span_context()
+        h = self.handle
+        return ResearchStep(
+            id=h.id,
+            run_id=None,  # filled in by the recorder
+            parent_step_id=self.parent,
+            seq=self.seq,
+            step_type=self.step_type,
+            name=self.name,
+            node=self.node,
+            status=status,
+            input=self.input,
+            output=truncate(h.output) if finished and h.output is not None else None,
+            error=truncate(error) if error else None,
+            model=h.model,
+            latency_ms=int((time.perf_counter() - self.t0) * 1000) if finished else None,
+            tokens_in=h.tokens_in if finished else None,
+            tokens_out=h.tokens_out if finished else None,
+            span_id=format(span_context.span_id, "016x") if span_context.is_valid else None,
+            started_at=self.started_at,
+            finished_at=datetime.now(UTC) if finished else None,
+        )
+
+
 class RunRecorder:
     def __init__(
         self,
@@ -108,77 +148,69 @@ class RunRecorder:
         node: str | None = None,
         model: str | None = None,
     ) -> AsyncIterator[StepHandle]:
-        handle = StepHandle(id=uuid.uuid4(), model=model)
-        parent = _current_step.get()
-        seq = next(self._seq)  # taken at start, so seq order is start order
-        token = _current_step.set(handle.id)
-        started_at = datetime.now(UTC)
-        t0 = time.perf_counter()
-        status, error = StepStatus.OK, None
+        """Record a step around a block; steps started inside it become children."""
+        open_step = await self.begin(step_type, name, input, node=node, model=model)
+        token = _current_step.set(open_step.handle.id)
+        try:
+            with trace.use_span(open_step.span, end_on_exit=False):
+                yield open_step.handle
+        except BaseException as exc:
+            _current_step.reset(token)
+            await self.end(open_step, error=exc)
+            raise
+        _current_step.reset(token)
+        await self.end(open_step)
 
-        with tracer.start_as_current_span(name) as span:
-            span.set_attribute("research.run_id", str(self.run_id))
-            span.set_attribute("research.step_type", step_type.value)
-            span.set_attribute("research.step_seq", seq)
-            if node:
-                span.set_attribute("langgraph.node", node)
-            span_context = span.get_span_context()
-            span_id = format(span_context.span_id, "016x") if span_context.is_valid else None
-            await self._write(
-                ResearchStep(
-                    id=handle.id,
-                    run_id=self.run_id,
-                    parent_step_id=parent,
-                    attempt=self.attempt,
-                    seq=seq,
-                    step_type=step_type,
-                    name=name,
-                    node=node,
-                    status=StepStatus.RUNNING,
-                    input=truncate(input or {}),
-                    model=model,
-                    span_id=span_id,
-                    started_at=started_at,
-                ),
-                insert=True,
-            )
-            try:
-                yield handle
-            except BaseException as exc:
-                status, error = StepStatus.ERROR, f"{type(exc).__name__}: {exc}"
-                span.record_exception(exc)
-                span.set_status(Status(StatusCode.ERROR, error))
-                raise
-            finally:
-                _current_step.reset(token)
-                for key, value in handle.attributes.items():
-                    span.set_attribute(key, value)
-                row = ResearchStep(
-                    id=handle.id,
-                    run_id=self.run_id,
-                    parent_step_id=parent,
-                    attempt=self.attempt,
-                    seq=seq,
-                    step_type=step_type,
-                    name=name,
-                    node=node,
-                    status=status,
-                    input=truncate(input or {}),
-                    output=truncate(handle.output) if handle.output is not None else None,
-                    error=truncate(error) if error else None,
-                    model=handle.model,
-                    latency_ms=int((time.perf_counter() - t0) * 1000),
-                    tokens_in=handle.tokens_in,
-                    tokens_out=handle.tokens_out,
-                    span_id=span_id,
-                    started_at=started_at,
-                    finished_at=datetime.now(UTC),
-                )
-                await self._write(row, insert=False)
+    async def begin(
+        self,
+        step_type: StepType,
+        name: str,
+        input: dict[str, Any] | None = None,
+        *,
+        node: str | None = None,
+        model: str | None = None,
+    ) -> OpenStep:
+        """Start a step without a ``with`` block (used by the LangChain callback
+        handler, which gets separate start and end events). The parent is the
+        step that is current right now."""
+        open_step = OpenStep(
+            handle=StepHandle(id=uuid.uuid4(), model=model),
+            parent=_current_step.get(),
+            seq=next(self._seq),  # taken at start, so seq order is start order
+            step_type=step_type,
+            name=name,
+            node=node,
+            input=truncate(input or {}),
+            started_at=datetime.now(UTC),
+            t0=time.perf_counter(),
+            span=tracer.start_span(name),
+        )
+        span = open_step.span
+        span.set_attribute("research.run_id", str(self.run_id))
+        span.set_attribute("research.step_type", step_type.value)
+        span.set_attribute("research.step_seq", open_step.seq)
+        if node:
+            span.set_attribute("langgraph.node", node)
+        await self._write(open_step.row(StepStatus.RUNNING), insert=True)
+        return open_step
+
+    async def end(self, open_step: OpenStep, *, error: BaseException | None = None) -> None:
+        span = open_step.span
+        for key, value in open_step.handle.attributes.items():
+            span.set_attribute(key, value)
+        status, message = StepStatus.OK, None
+        if error is not None:
+            status, message = StepStatus.ERROR, f"{type(error).__name__}: {error}"
+            span.record_exception(error)
+            span.set_status(Status(StatusCode.ERROR, message))
+        span.end()
+        await self._write(open_step.row(status, error=message, finished=True), insert=False)
 
     async def _write(self, row: ResearchStep, *, insert: bool) -> None:
         """Insert the starting row, or complete it (insert-or-update by id, so a
         step whose first write failed is still recorded at the end)."""
+        row.run_id = self.run_id
+        row.attempt = self.attempt
         try:
             async with self._sessions() as session, session.begin():
                 if insert:

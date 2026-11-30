@@ -94,6 +94,15 @@ class ToolRegistry:
         allow = set(allowed)
         return [s for s in self._specs.values() if s.name in allow]
 
+    def langchain_tools(self) -> list[Any]:
+        """LangChain tool objects from providers that expose them (MCP providers)."""
+        tools: list[Any] = []
+        for provider in dict.fromkeys(self._providers.values()):
+            getter = getattr(provider, "langchain_tools", None)
+            if callable(getter):
+                tools.extend(getter())
+        return tools
+
     async def call(
         self, name: str, arguments: Mapping[str, Any], *, architecture: str, allowed: Iterable[str]
     ) -> ToolResult:

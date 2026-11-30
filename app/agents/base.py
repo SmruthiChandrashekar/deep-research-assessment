@@ -21,7 +21,9 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
-from langchain_core.language_models import BaseChatModel
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.runnables import Runnable
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel
 
@@ -119,24 +121,26 @@ class BudgetTracker:
 class ModelGateway(Protocol):
     """AI gateway: callers pass a role; routing, fallback and accounting happen inside."""
 
-    def chat_model(self, role: ModelRole) -> BaseChatModel:
-        """LangChain model for ``role``: routed targets with rate limiting, retries and
-        fallbacks, ready for ``bind_tools`` or ``with_structured_output``."""
+    def chat_model(
+        self, role: ModelRole, *, tools: Sequence[Any] | None = None
+    ) -> Runnable[LanguageModelInput, BaseMessage]:
+        """The routed model for ``role``: every provider in the chain has the tools
+        bound, with rate limiting, retries, fallback and recording applied."""
         ...
 
     async def chat(
-        self, role: ModelRole, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None = None
-    ) -> Any: ...
+        self, role: ModelRole, messages: LanguageModelInput, *, tools: Sequence[Any] | None = None
+    ) -> AIMessage: ...
 
-    async def structured(self, role: ModelRole, messages: list[dict[str, Any]], schema: type[T]) -> T: ...
+    async def structured(self, role: ModelRole, messages: LanguageModelInput, schema: type[T]) -> T: ...
 
 
 @runtime_checkable
 class ResearchTools(Protocol):
     async def search(self, query: str) -> list[Any]: ...
 
-    async def read(self, source: Any, *, question: str) -> None:
-        """Fetch a source and store evidence notes for ``question``."""
+    async def read(self, source: Any, *, question: str) -> list[Any]:
+        """Fetch a source, store and return its evidence notes for ``question``."""
         ...
 
     def notes_for(self, question: str | None = None) -> list[Any]: ...

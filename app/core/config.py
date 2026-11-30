@@ -11,7 +11,7 @@ API process (which never calls an LLM) starts with only a database URL.
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -53,6 +53,36 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     tavily_api_key: SecretStr | None = None
     mcp_servers: list[str] = Field(default_factory=list)  # allowlisted MCP servers
+    # Optional custom server definitions, JSON: {"name": {"transport": "stdio", "command": ..., "args": [...]}}
+    mcp_server_configs: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    # Models per provider and tier. Placeholders: check each provider's current model list.
+    groq_strong_model: str = "llama-3.3-70b-versatile"
+    groq_fast_model: str = "llama-3.1-8b-instant"
+    openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
+    openrouter_judge_model: str = "mistralai/mistral-small-3.2-24b-instruct"
+    gemini_model: str = "gemini-2.0-flash"
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    # Client-side rate limits, kept under each free tier (requests per minute).
+    groq_requests_per_minute: int = Field(default=30, ge=1)
+    gemini_requests_per_minute: int = Field(default=15, ge=1)
+    openrouter_requests_per_minute: int = Field(default=20, ge=1)
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_max_attempts: int = Field(default=3, ge=1, le=6)  # tries per provider before falling back
+    llm_retry_initial_seconds: float = Field(default=1.0, ge=0)  # first backoff; doubles with jitter
+    breaker_failure_threshold: int = Field(default=5, ge=1)
+    breaker_reset_seconds: float = Field(default=30.0, gt=0)
+    # Optional USD prices per million tokens, e.g. {"llama-3.3-70b-versatile": {"input": 0.59, "output": 0.79}}.
+    # Empty means cost is reported as 0 (free tiers).
+    model_prices: dict[str, dict[str, float]] = Field(default_factory=dict)
+
+    # Search and fetch
+    search_results_per_query: int = Field(default=5, ge=1, le=20)
+    search_cache_ttl_seconds: float = Field(default=3600.0, ge=0)
+    fetch_timeout_seconds: float = Field(default=15.0, gt=0)
+    fetch_max_bytes: int = Field(default=2_000_000, ge=10_000)
+    notes_max_chars_per_source: int = Field(default=12_000, ge=1_000)
 
     # ----------------------------------------------------------------- research defaults
     default_architecture: Literal["react", "plan_parallel", "critique"] = "plan_parallel"

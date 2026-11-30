@@ -16,6 +16,8 @@ import sys
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.session import create_engine, create_sessionmaker, ping
+from app.llm.routing import RoutingPolicyError
+from app.runtime import ResearchRuntime
 from app.worker.worker import Worker
 
 log = logging.getLogger("app.worker")
@@ -55,13 +57,21 @@ async def run(settings: Settings) -> int:
         log.error("database unreachable, giving up")
         return 3
 
+    try:
+        runtime = ResearchRuntime.build(settings)
+    except RoutingPolicyError as exc:
+        log.error("invalid model routing configuration", extra={"reason": str(exc)})
+        return 4
+    await runtime.start()
+
     stop = asyncio.Event()
     install_signal_handlers(stop)
     engine = create_engine(settings)
     try:
-        await Worker(settings, create_sessionmaker(engine)).run_forever(stop)
+        await Worker(settings, create_sessionmaker(engine), runtime=runtime).run_forever(stop)
     finally:
         await engine.dispose()
+        await runtime.aclose()
     return 0
 
 
