@@ -14,3 +14,4 @@ and its consequences. New ADRs copy [000-template.md](000-template.md).
 | [007](007-in-process-api-gateway.md) | API gateway duties as in-process middleware | Accepted |
 | [008](008-model-context-protocol.md) | MCP-compatible tool layer, and the platform exposed as an MCP server | Accepted, amended by 009 |
 | [009](009-langgraph-langchain.md) | LangGraph for agent orchestration, LangChain for models, tools and MCP adapters | Accepted |
+| [010](010-string-enums-with-check-constraints.md) | Store enums as strings with named CHECK constraints, not native PostgreSQL enums | Accepted |

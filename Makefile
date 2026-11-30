@@ -1,6 +1,6 @@
 # Common tasks. On Windows without make, use scripts/dev.ps1 (same targets).
 .DEFAULT_GOAL := help
-.PHONY: help install up down logs ps api worker lint format typecheck test test-integration check
+.PHONY: help install up down logs ps api worker migrate migration seed lint format typecheck test test-integration check
 
 help:              ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -26,6 +26,15 @@ api:               ## Run the API locally with reload (needs a database)
 
 worker:            ## Run the worker locally
 	uv run python -m app.worker.main
+
+migrate:           ## Apply migrations to DATABASE_URL (compose runs this automatically on up)
+	uv run alembic upgrade head
+
+migration:         ## Autogenerate a migration: make migration m="add x" (then review it)
+	uv run alembic revision --autogenerate -m "$(m)"
+
+seed:              ## Insert a finished demo run (plan, steps, sources, report)
+	uv run python -m scripts.seed
 
 lint:              ## Lint and check formatting
 	uv run ruff check .

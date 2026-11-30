@@ -19,6 +19,7 @@ dependencies = [
     "langchain-openai>=1.0",
     "langchain-google-genai>=3.0",
     "langchain-mcp-adapters>=0.1",
+    "alembic>=1.13",
 ]
 
 [dependency-groups]

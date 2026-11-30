@@ -25,6 +25,7 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel
 
+from app.domain.enums import StepType
 from app.domain.report import ResearchReport
 from app.domain.run_state import RunPhase
 from app.guardrails.base import GuardrailPipeline
@@ -143,9 +144,19 @@ class ResearchTools(Protocol):
 
 @runtime_checkable
 class StepRecorder(Protocol):
+    """Implemented by ``app.agents.recorder.RunRecorder``."""
+
     def step(
-        self, step_type: str, name: str, input: dict[str, Any] | None = None
+        self,
+        step_type: StepType,
+        name: str,
+        input: dict[str, Any] | None = None,
+        *,
+        node: str | None = None,
+        model: str | None = None,
     ) -> AbstractAsyncContextManager[Any]: ...
+
+    async def save_plan(self, content: dict[str, Any], reason: str) -> int: ...
 
 
 PhaseCallback = Callable[[RunPhase], Awaitable[None]]

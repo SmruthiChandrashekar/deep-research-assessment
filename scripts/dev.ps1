@@ -7,9 +7,12 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'install', 'up', 'down', 'logs', 'ps', 'api', 'worker', 'lint', 'format',
-                 'typecheck', 'test', 'test-integration', 'check')]
-    [string]$Task = 'help'
+    [ValidateSet('help', 'install', 'up', 'down', 'logs', 'ps', 'api', 'worker', 'migrate', 'migration',
+                 'seed', 'lint', 'format', 'typecheck', 'test', 'test-integration', 'check')]
+    [string]$Task = 'help',
+    # Message for 'migration', e.g. ./scripts/dev.ps1 migration "add evaluations index"
+    [Parameter(Position = 1)]
+    [string]$Message = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +33,12 @@ switch ($Task) {
     'ps'               { Invoke-Step 'docker compose ps' }
     'api'              { Invoke-Step 'uv run uvicorn app.main:create_app --factory --reload --port 8000' }
     'worker'           { Invoke-Step 'uv run python -m app.worker.main' }
+    'migrate'          { Invoke-Step 'uv run alembic upgrade head' }
+    'migration'        {
+        if (-not $Message) { throw 'Usage: ./scripts/dev.ps1 migration "short description"' }
+        Invoke-Step "uv run alembic revision --autogenerate -m `"$Message`""
+    }
+    'seed'             { Invoke-Step 'uv run python -m scripts.seed' }
     'lint'             { Invoke-Step 'uv run ruff check .'; Invoke-Step 'uv run ruff format --check .' }
     'format'           { Invoke-Step 'uv run ruff format .'; Invoke-Step 'uv run ruff check --fix .' }
     'typecheck'        { Invoke-Step 'uv run mypy' }

@@ -37,9 +37,18 @@ Option 3. Callers pass a **role** (`planner`, `worker`, `notes`, `critic`,
   the run's usage.
 - **Fake provider** for tests, CI and keyless demos.
 
+> **Amended by [ADR 009](009-langgraph-langchain.md).** The provider calls no longer
+> go through an in-house `OpenAICompatProvider`. Each routed target becomes a
+> LangChain chat model (`ChatGroq`, `ChatGoogleGenerativeAI`, `ChatOpenAI` for
+> OpenRouter, or a fake model) with an `InMemoryRateLimiter`, combined with
+> `with_retry` and `with_fallbacks`. The router, economy mode, judge-independence
+> check, circuit breakers and accounting above stay ours; a LangChain callback
+> handler feeds the breakers and the accounting.
+
 ## Consequences
 - Changing a role's model is configuration, and every routing decision is visible
   on the span (`router.role`, `router.fallback_used`, `router.economy`).
 - Per-process breakers and rate limiters are not shared across workers; a shared
   store (Redis) is the next step at scale.
-- We maintain a small amount of provider code instead of a dependency.
+- Provider clients come from LangChain integrations (ADR 009); we maintain only the
+  routing, breaker and accounting layers on top.

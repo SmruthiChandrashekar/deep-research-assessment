@@ -78,19 +78,23 @@ flowchart TB
     d -- "budget spent" --> syn
 ```
 
-**Algorithm**
+**LangGraph nodes and edges**
 
 ```text
-messages = [system, query]
-for turn in 1..max_steps:
-    check budget
-    response = llm(role=worker, messages, tools=[web_search, read_source, finish])
-    if no tool call: nudge "use a tool or finish"; continue
-    for each tool call:
-        if finish: return synthesize(notes)
-        if repeated search: reply "already searched, try another angle"   (repeat_action guardrail)
-        else: run tool, append observation
-return synthesize(notes)          # budget reached: early synthesis + limitation
+state: query, messages (add_messages), notes, sources, limitations, report
+
+agent      model = chat_model("worker").bind_tools([web_search, read_source, finish])
+           budget check; on first turn save plan v1 from the model's first action
+           no tool call → append "use a tool or finish" and loop back to agent
+tools      run each tool call through the ToolRegistry (allowlist enforced);
+           a repeated search returns "already searched, try another angle" (repeat_action)
+synthesize shared synthesizer → ResearchReport
+
+START → agent
+agent → tools        if the model called web_search or read_source
+agent → synthesize   if it called finish, or the budget is spent (adds a limitation)
+tools → agent
+synthesize → END
 ```
 
 | Aspect | Design |
@@ -111,7 +115,8 @@ the model uses tools: it can stop too early or wander.
 
 **Idea.** The orchestrator-worker pattern. A planner splits the query into 2–6
 sub-questions with search intents. One worker per sub-question runs at the same
-time (limited by a semaphore). A synthesizer merges their findings.
+time (LangGraph `Send` branches, capped by `WORKER_FANOUT`). A synthesizer merges
+their findings.
 
 ```mermaid
 flowchart TB
@@ -124,19 +129,26 @@ flowchart TB
     gap -- no --> m[Merge + synthesize<br/>role: synthesizer]
 ```
 
-**Algorithm**
+**LangGraph nodes and edges**
 
 ```text
-plan = llm.structured(role=planner, Plan)          # validated: 2–6 sub-questions
-save plan v1
-findings = gather(worker(sq) for sq in plan, limit=WORKER_FANOUT, return_exceptions=True)
-failed sub-questions -> limitations (run continues)
-if no findings: fail(all_workers_failed)
-if coverage check finds a gap and budget allows: plan v2, one extra round
-return synthesize(findings)
+state: query, plan, findings (operator.add), notes, sources, limitations, report, gap_round
 
-worker(sq):
-    search 1–2 queries -> rank + dedupe -> read top 4 -> notes -> sub-answer (role: worker)
+plan       chat_model("planner").with_structured_output(Plan)   # validated: 2–6 sub-questions
+           save plan v1
+worker     receives one sub-question via Send:
+           search 1–2 queries → rank + dedupe → read top 4 → notes → sub-answer (role: worker)
+           on error: append a limitation instead of a finding (the run continues)
+gap_check  no findings at all → fail with all_workers_failed
+           coverage gap and budget left and gap_round == 0 → save plan v2
+synthesize shared synthesizer over the findings → ResearchReport
+
+START → plan
+plan → worker         one Send per sub-question (parallel branches, fan-in via the reducer)
+worker → gap_check
+gap_check → worker    one Send per extra sub-question in plan v2 (at most once)
+gap_check → synthesize
+synthesize → END
 ```
 
 | Aspect | Design |
@@ -171,19 +183,24 @@ flowchart TB
     rv --> c
 ```
 
-**Algorithm**
+**LangGraph nodes and edges**
 
 ```text
-outline = llm.structured(role=planner, Outline); save plan v1
-research(outline.search_queries[:3])
-draft = synthesize(notes)
-for round in 1..MAX_REVISIONS (3):
-    critique = llm.structured(role=critic, Critique, temperature=0)
-    if critique.score >= THRESHOLD (8) or no follow_up_queries: break
-    save plan v(round+1) with reason "critic score X/10"
-    research(critique.follow_up_queries)          # concurrent
-    draft = revise(draft, critique, notes)
-return draft
+state: query, outline, draft, critique, round, notes, sources, limitations, report
+
+outline    chat_model("planner").with_structured_output(Outline); save plan v1
+research   search and read the pending queries concurrently (asyncio.gather inside the node)
+draft      shared synthesizer → first draft
+critique   chat_model("critic").with_structured_output(Critique), temperature 0
+           below threshold → save plan v(round+1) with reason "critic score X/10"
+revise     rewrite the draft using the critique and the new notes (role: synthesizer)
+
+START → outline → research → draft → critique
+critique → research   if score < THRESHOLD (8), follow-up queries exist, round < MAX_REVISIONS (3)
+                      and budget is left
+critique → END        otherwise (the latest draft becomes the report)
+research → revise     on revision rounds (round > 0)
+revise → critique
 ```
 
 | Aspect | Design |

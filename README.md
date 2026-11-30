@@ -8,9 +8,10 @@ PostgreSQL and traced with OpenTelemetry.
 **Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) ·
 LangGraph · LangChain · OpenTelemetry · uv
 
-> **Status:** Phases 1–3 done: requirements, design, decision records, tested
-> domain contracts, and the project foundation (config, logging, health checks,
-> worker skeleton, Docker, CI). Research endpoints arrive in Phase 5; see
+> **Status:** Phases 1–4 done: requirements, design, decision records, tested
+> domain contracts, the project foundation (config, logging, health checks,
+> worker skeleton, Docker, CI) and the data layer (schema, migrations,
+> repositories, step recorder). Research endpoints arrive in Phase 5; see
 > [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Design at a glance
@@ -62,6 +63,22 @@ docker compose up -d db                 # or any local Postgres 16
 make api                                # uvicorn with reload on :8000
 make worker                             # in a second terminal
 ```
+
+## Database
+
+`docker compose up` runs a one-shot `migrate` service (`alembic upgrade head`)
+before the API and worker start. The schema is described in
+[docs/ARCHITECTURE.md §10](docs/ARCHITECTURE.md#10-data-model-overview).
+
+| Task | Command |
+|------|---------|
+| Apply migrations to `DATABASE_URL` | `make migrate` |
+| Create a migration after changing models (then review it) | `make migration m="add x"` |
+| Insert a finished demo run to explore | `make seed` |
+| Open a SQL shell | `docker compose exec db psql -U research` |
+
+Integration tests create and migrate their own `research_test` database, so they
+never touch your data.
 
 ## Configuration
 

@@ -430,8 +430,11 @@ JSON lines with `timestamp`, `level`, `message`, `request_id`, `trace_id`,
 
 ## 10. Data model overview
 
-Full schema and migrations arrive in Phase 4. The tables and what each one
-answers:
+Models in [app/db/models.py](../app/db/models.py), migrations in `migrations/`.
+Enums are strings with named CHECK constraints ([ADR 010](adr/010-string-enums-with-check-constraints.md)).
+A step row is inserted as `running` when the step starts and completed when it
+ends, so parents exist before their children and `/trace` shows work in progress.
+The tables and what each one answers:
 
 | Table | Answers |
 |-------|---------|

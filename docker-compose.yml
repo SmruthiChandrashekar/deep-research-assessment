@@ -1,4 +1,4 @@
-# Local stack: PostgreSQL, Jaeger, the API and the worker.
+# Local stack: PostgreSQL, Jaeger, a one-shot migration job, the API and the worker.
 #   docker compose up -d --build
 # Without a .env file the worker uses the offline fake providers, so the stack
 # runs with no API keys. Copy .env.example to .env to use real providers.
@@ -34,9 +34,21 @@ services:
       - "16686:16686"   # trace UI
       - "4317:4317"     # OTLP gRPC
 
-  api:
+  # One-shot: applies migrations, then exits. api and worker start only after it succeeds.
+  migrate:
     build: .
     image: deep-research:local
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - path: .env
+        required: false
+    environment: *app-env
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    image: deep-research:local
+    pull_policy: never
     command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
     env_file:
       - path: .env
@@ -44,7 +56,7 @@ services:
     environment: *app-env
     ports: ["8000:8000"]
     depends_on:
-      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://localhost:8000/ready', timeout=3).status != 200)"]
       interval: 5s
@@ -53,14 +65,14 @@ services:
 
   worker:
     image: deep-research:local
+    pull_policy: never
     command: ["python", "-m", "app.worker.main"]
     env_file:
       - path: .env
         required: false
     environment: *app-env
     depends_on:
-      db: { condition: service_healthy }
-      api: { condition: service_started }   # api builds the shared image
+      migrate: { condition: service_completed_successfully }
 
 volumes:
   pgdata:

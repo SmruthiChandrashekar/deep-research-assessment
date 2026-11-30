@@ -15,9 +15,9 @@ The "§" column points to the section of the brief. "Phase" points to
 
 | ID | Requirement | § | Acceptance criterion | Phase | Status |
 |----|-------------|---|----------------------|-------|--------|
-| R1 | FastAPI service with PostgreSQL for all persistence | 3.1 | No run data lives only in memory; restarting every process loses nothing | 3, 4 | todo |
+| R1 | FastAPI service with PostgreSQL for all persistence | 3.1 | No run data lives only in memory; restarting every process loses nothing | 3, 4 | in progress (schema and repositories done) |
 | R2 | No frontend; everything goes through documented API endpoints | 3.1 | OpenAPI docs at `/docs`; Postman collection covers every route | 5, 10 | todo |
-| R3 | Deliberate schema: query, architecture, status, timestamps, plan, each step/tool call, sources, final output | 3.1 | Each item has a column or table (see [ARCHITECTURE.md §10](ARCHITECTURE.md#10-data-model-overview)) | 4 | todo |
+| R3 | Deliberate schema: query, architecture, status, timestamps, plan, each step/tool call, sources, final output | 3.1 | Each item has a column or table (see [ARCHITECTURE.md §10](ARCHITECTURE.md#10-data-model-overview)) | 4 | done |
 | R4 | One query in one request starts research; no clarification loop with the caller | 2, 3.2 | `POST /research/query` accepts only the query and optional settings; the agent plans alone | 5, 7 | todo |
 | R5 | The agent uses web search | 3.2 | Every architecture records at least one `search` step per run | 6, 7 | todo |
 | R6 | The agent reasons in steps: plan, gather, optional re-plan, synthesize, report | 3.2 | Plan versions and step types are visible in `/trace` | 7 | todo |
