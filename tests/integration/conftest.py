@@ -10,12 +10,15 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import pool, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import Settings
 from app.db.session import create_engine, create_sessionmaker
+from app.main import create_app
+from app.worker.worker import Worker
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLES = (
@@ -59,6 +62,40 @@ def database_url() -> str:
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
     return url
+
+
+@pytest.fixture
+def app_settings(database_url: str) -> Settings:
+    return Settings(
+        _env_file=None,
+        database_url=database_url,
+        log_json=False,
+        rate_limit_per_minute=10_000,
+        submit_rate_limit_per_minute=10_000,
+        cancel_poll_seconds=0.05,
+        worker_heartbeat_seconds=0.05,
+        llm_provider="fake",
+        judge_provider="fake",
+        search_provider="fake",
+    )
+
+
+@pytest.fixture
+async def client(
+    app_settings: Settings, sessions: async_sessionmaker[AsyncSession]
+) -> AsyncIterator[AsyncClient]:
+    """The real app (gateway, routes, lifespan) over ASGI, on the test database."""
+    app = create_app(app_settings)
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http,
+    ):
+        yield http
+
+
+@pytest.fixture
+def worker(app_settings: Settings, sessions: async_sessionmaker[AsyncSession]) -> Worker:
+    return Worker(app_settings, sessions, worker_id="test-worker", retry_base_delay_seconds=0)
 
 
 @pytest.fixture

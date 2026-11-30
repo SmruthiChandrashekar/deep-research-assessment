@@ -56,6 +56,10 @@ JSON = dict[str, Any]
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+    # Fetch server-generated values (created_at, updated_at, …) with RETURNING on
+    # INSERT and UPDATE. Otherwise they are expired after a write and reading them
+    # later triggers a lazy load, which async SQLAlchemy forbids (MissingGreenlet).
+    __mapper_args__ = {"eager_defaults": True}  # noqa: RUF012 - read once by SQLAlchemy
     type_annotation_map: ClassVar[dict[Any, Any]] = {datetime: DateTime(timezone=True), JSON: JSONB}
 
 

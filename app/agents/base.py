@@ -194,9 +194,14 @@ class ResearchArchitecture(Protocol):
     control_flow: str  # who decides the next step, in one line
     model_roles: Sequence[ModelRole]  # roles this architecture calls, for /architectures
     allowed_tools: frozenset[str]  # enforced by the tool_allowlist guardrail
+    implementation: str  # "langgraph" for the real graph, "placeholder" until Phase 7
 
     def build_graph(self, ctx: RunContext) -> CompiledStateGraph[Any, Any, Any, Any]:
         """The architecture's LangGraph graph; its shape is the architecture."""
+        ...
+
+    def graph_mermaid(self) -> str:
+        """Mermaid diagram of the graph, generated from the code (no run needed)."""
         ...
 
     async def run(self, ctx: RunContext) -> ResearchReport: ...

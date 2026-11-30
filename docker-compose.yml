@@ -67,6 +67,7 @@ services:
     image: deep-research:local
     pull_policy: never
     command: ["python", "-m", "app.worker.main"]
+    stop_grace_period: 30s      # SIGTERM lets in-flight jobs finish; the reaper covers anything cut off
     env_file:
       - path: .env
         required: false

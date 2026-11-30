@@ -16,20 +16,20 @@ The "§" column points to the section of the brief. "Phase" points to
 | ID | Requirement | § | Acceptance criterion | Phase | Status |
 |----|-------------|---|----------------------|-------|--------|
 | R1 | FastAPI service with PostgreSQL for all persistence | 3.1 | No run data lives only in memory; restarting every process loses nothing | 3, 4 | in progress (schema and repositories done) |
-| R2 | No frontend; everything goes through documented API endpoints | 3.1 | OpenAPI docs at `/docs`; Postman collection covers every route | 5, 10 | todo |
+| R2 | No frontend; everything goes through documented API endpoints | 3.1 | OpenAPI docs at `/docs`; Postman collection covers every route | 5, 10 | done (Postman in Phase 10) |
 | R3 | Deliberate schema: query, architecture, status, timestamps, plan, each step/tool call, sources, final output | 3.1 | Each item has a column or table (see [ARCHITECTURE.md §10](ARCHITECTURE.md#10-data-model-overview)) | 4 | done |
-| R4 | One query in one request starts research; no clarification loop with the caller | 2, 3.2 | `POST /research/query` accepts only the query and optional settings; the agent plans alone | 5, 7 | todo |
+| R4 | One query in one request starts research; no clarification loop with the caller | 2, 3.2 | `POST /research/query` accepts only the query and optional settings; the agent plans alone | 5, 7 | done |
 | R5 | The agent uses web search | 3.2 | Every architecture records at least one `search` step per run | 6, 7 | todo |
 | R6 | The agent reasons in steps: plan, gather, optional re-plan, synthesize, report | 3.2 | Plan versions and step types are visible in `/trace` | 7 | todo |
 | R7 | Final output is a structured report with citations, stored against the run | 3.2 | `reports` row with JSON sections; every `[n]` maps to a stored source | 7 | todo |
-| R8 | Submit returns quickly with a run ID; research runs in the background | 2, 3.3 | `POST` p95 under 200 ms locally, whatever the query | 5 | todo |
-| R9 | Poll progress: queued / planning / running / done / failed | 3.3, 4 | `/status` returns exactly these status values (plus `cancelled`, see A5) | 5 | todo |
-| R10 | Fetch the final report, sources and the architecture that produced it | 4 | `/result` returns all three once `done` | 5 | todo |
-| R11 | List the implemented architectures | 4 | `/research/architectures` returns 3 entries from the registry | 5 | todo |
-| R12 | Run one query across all architectures and return an evaluation | 4, 5 | `POST /research/compare` creates one run per architecture and a stored evaluation | 5, 9 | todo |
-| R13 | Return the recorded planning / search / synthesis trace for a run | 4 | `/trace` returns the step tree, plan versions and a tracing UI link | 5, 8 | todo |
+| R8 | Submit returns quickly with a run ID; research runs in the background | 2, 3.3 | `POST` p95 under 200 ms locally, whatever the query | 5 | done |
+| R9 | Poll progress: queued / planning / running / done / failed | 3.3, 4 | `/status` returns exactly these status values (plus `cancelled`, see A5) | 5 | done |
+| R10 | Fetch the final report, sources and the architecture that produced it | 4 | `/result` returns all three once `done` | 5 | done |
+| R11 | List the implemented architectures | 4 | `/research/architectures` returns 3 entries from the registry | 5 | done |
+| R12 | Run one query across all architectures and return an evaluation | 4, 5 | `POST /research/compare` creates one run per architecture and a stored evaluation | 5, 9 | in progress (evaluation in Phase 9) |
+| R13 | Return the recorded planning / search / synthesis trace for a run | 4 | `/trace` returns the step tree, plan versions and a tracing UI link | 5, 8 | in progress (Jaeger link in Phase 8) |
 | R14 | 2–3 architectures that are structurally different, not prompt variants | 2, 5 | Each architecture has a different control-flow owner (see [ARCHITECTURES.md](ARCHITECTURES.md)) | 2, 7 | todo |
-| R15 | The caller can choose the architecture per request | 5 | `architecture` field on submit; unknown value returns 422 | 5 | todo |
+| R15 | The caller can choose the architecture per request | 5 | `architecture` field on submit; unknown value returns 422 | 5 | done |
 | R16 | A concrete comparison method whose judgment is stored | 5 | `evaluations` rows with per-metric scores, rationale, judge model and winner | 9 | todo |
 | R17 | Document design and cost / latency / quality tradeoffs per architecture | 5 | [ARCHITECTURES.md](ARCHITECTURES.md) holds measured numbers from the benchmark | 2, 7, 9 | todo |
 | R18 | Planning, search and synthesis instrumented as traced spans (OpenTelemetry, Langfuse or Logfire) | 6 | One OpenTelemetry trace per run, visible in Jaeger | 8 | todo |
@@ -62,15 +62,15 @@ production building blocks we add on top of the brief. Each one is designed in
 
 | ID | Requirement | Acceptance criterion | Design | Phase | Status |
 |----|-------------|----------------------|--------|-------|--------|
-| N1 | **API gateway layer** at the edge: request IDs, body-size limit, per-client rate limiting, optional API-key auth, idempotency keys, one error format | Every response has `X-Request-ID`; over-limit clients get 429 with `Retry-After`; errors are `application/problem+json` | [§4](ARCHITECTURE.md#4-api-gateway-layer), [ADR 007](adr/007-in-process-api-gateway.md) | 5 | todo |
-| N2 | **Input guardrails**: reject blank, oversized or control-character input; flag likely prompt-injection text | Blocked input returns 422 with the guardrail name; flags are stored on the run | [§8](ARCHITECTURE.md#8-guardrails), [ADR 006](adr/006-layered-guardrails.md) | 5, 6 | todo |
+| N1 | **API gateway layer** at the edge: request IDs, body-size limit, per-client rate limiting, optional API-key auth, idempotency keys, one error format | Every response has `X-Request-ID`; over-limit clients get 429 with `Retry-After`; errors are `application/problem+json` | [§4](ARCHITECTURE.md#4-api-gateway-layer), [ADR 007](adr/007-in-process-api-gateway.md) | 5 | done |
+| N2 | **Input guardrails**: reject blank, oversized or control-character input; flag likely prompt-injection text | Blocked input returns 422 with the guardrail name; flags are stored on the run | [§8](ARCHITECTURE.md#8-guardrails), [ADR 006](adr/006-layered-guardrails.md) | 5, 6 | done |
 | N3 | **Runtime guardrails**: per-run budgets, per-architecture tool allowlist, SSRF protection, web text fenced as data, repeated-action detection | A run never exceeds its budget; fetching a private IP is refused | [§8](ARCHITECTURE.md#8-guardrails) | 6, 7 | todo |
 | N4 | **Output guardrails**: report schema validation, citation validation, minimum-content check | Invalid citations are removed and counted; a report without sections never reaches `done` | [§8](ARCHITECTURE.md#8-guardrails) | 7 | todo |
 | N5 | **Model router**: each LLM call names a role (planner, worker, notes, critic, synthesizer, judge) and the router picks the model; cheaper models near the end of a budget | Changing a role's model is a config change; routing decisions are span attributes | [§7.1](ARCHITECTURE.md#71-model-router), [ADR 003](adr/003-ai-gateway-router-fallback.md) | 6 | todo |
 | N6 | **Fallback providers**: ordered provider chain per role, a circuit breaker per provider, search fallback, and an offline fake provider | Simulated 429s and outages switch provider without failing the run; breaker opens after repeated failures | [§7.2](ARCHITECTURE.md#72-fallback-and-circuit-breakers) | 6 | todo |
-| N7 | **Run orchestrator**: one component owns the run lifecycle (validated state transitions, deadline, cancellation, output guardrails, persistence); architectures plug in as strategies | Illegal state transitions raise; every terminal run has `finished_at` and, if failed, an error code | [§6](ARCHITECTURE.md#6-run-orchestrator-and-state-machine) | 5, 7 | todo |
+| N7 | **Run orchestrator**: one component owns the run lifecycle (validated state transitions, deadline, cancellation, output guardrails, persistence); architectures plug in as strategies | Illegal state transitions raise; every terminal run has `finished_at` and, if failed, an error code | [§6](ARCHITECTURE.md#6-run-orchestrator-and-state-machine) | 5, 7 | done |
 | N8 | **Monitoring**: metrics for API, queue, runs, LLM usage, cost, fallbacks, breaker changes and guardrail actions; logs correlated to traces; documented SLOs and alert rules | `/metrics` exposes the catalogue in [§9](ARCHITECTURE.md#9-observability-and-monitoring); every log line carries `trace_id` and `run_id` | [§9](ARCHITECTURE.md#9-observability-and-monitoring), [ADR 002](adr/002-opentelemetry-observability.md) | 8 | todo |
-| N9 | **Durability**: runs survive API and worker restarts; work held by a dead worker is recovered | A job held by a killed worker is requeued within two minutes | [ADR 001](adr/001-postgres-job-queue.md) | 5 | todo |
+| N9 | **Durability**: runs survive API and worker restarts; work held by a dead worker is recovered | A job held by a killed worker is requeued within two minutes | [ADR 001](adr/001-postgres-job-queue.md) | 5 | done |
 | N10 | **Offline mode**: the full flow runs without any API key | `LLM_PROVIDER=fake SEARCH_PROVIDER=fake make e2e` passes | [ASSUMPTIONS.md A2](ASSUMPTIONS.md) | 6, 10 | todo |
 | N11 | **Fair comparison**: all architectures share tools, budgets, router and synthesizer; the judge uses a different model family from the writers | The router refuses a policy whose judge and synthesizer share a model family | [ADR 005](adr/005-evaluation-method.md) | 2, 6, 9 | in progress |
 | N12 | **Testability**: CI runs lint, type checks and all tests with no API keys | CI is green on every push | Phase 10 | 3, 10 | todo |

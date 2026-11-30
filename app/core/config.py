@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     default_architecture: Literal["react", "plan_parallel", "critique"] = "plan_parallel"
     worker_concurrency: int = Field(default=4, ge=1, le=64)
     worker_poll_seconds: float = Field(default=1.5, gt=0)
+    worker_heartbeat_seconds: float = Field(default=10.0, gt=0)
+    job_stale_after_seconds: float = Field(default=60.0, gt=0)  # reaper requeues after this
+    reaper_interval_seconds: float = Field(default=30.0, gt=0)
+    job_max_attempts: int = Field(default=3, ge=1, le=10)
+    cancel_poll_seconds: float = Field(default=2.0, gt=0)
     worker_fanout: int = Field(default=4, ge=1, le=16)
     critique_threshold: int = Field(default=8, ge=0, le=10)
     max_revisions: int = Field(default=3, ge=1, le=10)

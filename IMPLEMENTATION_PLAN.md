@@ -12,8 +12,8 @@
 | 2 System architecture and design | Done | ADRs 001–009 (010 added in Phase 4); contracts with unit tests |
 | 3 Project foundation | Done | Verified with `docker compose up`: all services healthy, `/ready` follows the DB, 57 tests pass |
 | 4 Data model and persistence | Done | 10 tables, migration `0001` (round-trip and drift checked), repositories, recorder, seed; compose runs migrations before api/worker; 88 tests pass |
-| 5 API, gateway layer, orchestrator, worker | Next | |
-| 6 AI gateway and tool layer | | |
+| 5 API, gateway layer, orchestrator, worker | Done | All 8 endpoints, gateway middleware, guardrails, orchestrator, queue worker with reaper; placeholder LangGraph graphs run end to end; 145 tests; verified with curl in Docker |
+| 6 AI gateway and tool layer | Next | |
 | 7 Agent architectures (LangGraph) | | |
 | 8 Observability and monitoring | | |
 | 9 Evaluation and comparison | | |
@@ -248,7 +248,16 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 
 ---
 
-## Phase 5: API, gateway layer, orchestrator and worker
+## Phase 5: API, gateway layer, orchestrator and worker ✅
+
+**What was built:** `app/gateway/` (request ID, body limit, API-key auth, token-bucket rate limits), `app/api/errors.py` (RFC 7807 everywhere), `app/api/research.py` (all 8 routes), `app/schemas/research.py`, `app/services/` (research, comparisons), `app/guardrails/input.py` and `output.py`, `app/orchestrator/` (run orchestrator), `app/worker/` (queue, worker, reaper, entrypoint), and `app/agents/registry.py` with **placeholder LangGraph graphs** (`app/agents/placeholders.py`) that already have each architecture's real shape (A's cycle, B's `Send` fan-out, C's critique loop) but stub node bodies that make no model or search calls and say so in the report. Phase 7 replaces the node bodies; nothing that reads the registry changes. Decisions found during the build:
+- **Cancellation without a new column:** the API moves the run to `cancelled`; the orchestrator's watcher polls status every `CANCEL_POLL_SECONDS` and cancels the graph task. Any later status write from the graph fails the state machine check, so cancellation always wins.
+- **Deadline with `asyncio.wait_for`,** which cancels the graph task itself. `asyncio.timeout` around an `await` of a separate task would leave the graph running.
+- **Errors inside the graph fail the run without retrying** (deterministic failures should not burn attempts); infrastructure errors propagate and the job retries with backoff (10 s, 20 s, 40 s).
+- **Body limit buffers small bodies** instead of raising mid-stream, because FastAPI turns errors raised while reading a body into a 400.
+- **`eager_defaults` on all models:** server-set columns like `updated_at` are fetched with `RETURNING`; otherwise reading them after a write triggers a lazy load, which async SQLAlchemy forbids.
+- **Idempotency** uses the unique `idempotency_key` on runs; a race between two identical keys is resolved by reading the winner (`Idempotent-Replay: true` header).
+- **Evaluation is a placeholder** that closes the comparison with a clear summary until Phase 9.
 
 **Goal:** Submission returns in milliseconds and research runs durably in the background (the brief's §2 and §3.3).
 

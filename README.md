@@ -8,10 +8,11 @@ PostgreSQL and traced with OpenTelemetry.
 **Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) ·
 LangGraph · LangChain · OpenTelemetry · uv
 
-> **Status:** Phases 1–4 done: requirements, design, decision records, tested
-> domain contracts, the project foundation (config, logging, health checks,
-> worker skeleton, Docker, CI) and the data layer (schema, migrations,
-> repositories, step recorder). Research endpoints arrive in Phase 5; see
+> **Status:** Phases 1–5 done. The full API, gateway layer, guardrails,
+> orchestrator and queue worker run end to end. The three architectures currently
+> run as **placeholder LangGraph graphs** (real graph shapes, stub nodes, no model
+> or search calls, clearly labelled in each report); real models and tools arrive
+> in Phase 6 and real node logic in Phase 7. See
 > [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Design at a glance
@@ -63,6 +64,35 @@ docker compose up -d db                 # or any local Postgres 16
 make api                                # uvicorn with reload on :8000
 make worker                             # in a second terminal
 ```
+
+## Using the API
+
+```bash
+# Submit (returns 202 at once)
+curl -s -X POST localhost:8000/research/query -H 'Content-Type: application/json'   -d '{"query": "What are the tradeoffs of solid-state batteries for EVs?", "architecture": "plan_parallel"}'
+
+# Poll until status is done, then read the report and the trace
+curl -s localhost:8000/research/<run_id>/status
+curl -s localhost:8000/research/<run_id>/result
+curl -s localhost:8000/research/<run_id>/trace
+
+# Run one query on every architecture
+curl -s -X POST localhost:8000/research/compare -H 'Content-Type: application/json'   -d '{"query": "Is nuclear power cheaper than solar over 30 years?"}'
+```
+
+| Method | Route | Returns |
+|--------|-------|---------|
+| POST | `/research/query` | 202 with `run_id` and links; `Idempotency-Key` header supported |
+| GET | `/research/{id}/status` | Status (`queued`, `planning`, `running`, `done`, `failed`, `cancelled`), phase, progress, error |
+| GET | `/research/{id}/result` | 200 report, sources and architecture; 202 while running; 409 if failed or cancelled |
+| GET | `/research/{id}/trace` | Step tree, plan versions, guardrail events, trace id |
+| POST | `/research/{id}/cancel` | 202; a running run stops within seconds |
+| GET | `/research/architectures` | The three architectures with their graph as Mermaid |
+| POST | `/research/compare` | 202 with one run per architecture |
+| GET | `/research/compare/{id}` | Run statuses, then evaluations and winner |
+
+Errors use `application/problem+json`; every response has `X-Request-ID`. Full
+interactive docs: http://localhost:8000/docs.
 
 ## Database
 
