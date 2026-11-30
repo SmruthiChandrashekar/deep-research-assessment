@@ -1,6 +1,6 @@
 # ADR 003: AI gateway with model router, fallback chains and circuit breakers
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by [ADR 009](009-langgraph-langchain.md)
 - **Requirements:** N5, N6, N11
 
 ## Context

@@ -1,0 +1,66 @@
+# Local stack: PostgreSQL, Jaeger, the API and the worker.
+#   docker compose up -d --build
+# Without a .env file the worker uses the offline fake providers, so the stack
+# runs with no API keys. Copy .env.example to .env to use real providers.
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql+asyncpg://research:research@db:5432/research
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+  LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+  JUDGE_PROVIDER: ${JUDGE_PROVIDER:-fake}
+  SEARCH_PROVIDER: ${SEARCH_PROVIDER:-fake}
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: research
+      POSTGRES_PASSWORD: research          # local development only
+      POSTGRES_DB: research
+    # Host port 5433 avoids clashing with a locally installed PostgreSQL on 5432.
+    ports: ["${POSTGRES_HOST_PORT:-5433}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U research -d research"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"   # trace UI
+      - "4317:4317"     # OTLP gRPC
+
+  api:
+    build: .
+    image: deep-research:local
+    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - path: .env
+        required: false
+    environment: *app-env
+    ports: ["8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://localhost:8000/ready', timeout=3).status != 200)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    image: deep-research:local
+    command: ["python", "-m", "app.worker.main"]
+    env_file:
+      - path: .env
+        required: false
+    environment: *app-env
+    depends_on:
+      db: { condition: service_healthy }
+      api: { condition: service_started }   # api builds the shared image
+
+volumes:
+  pgdata:

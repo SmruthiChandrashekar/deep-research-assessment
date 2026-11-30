@@ -5,29 +5,98 @@ web research process in the background with one of three agent architectures, an
 returns a cited report. Every run, plan, step, source and report is stored in
 PostgreSQL and traced with OpenTelemetry.
 
-**Stack:** Python · FastAPI · PostgreSQL · OpenTelemetry
+**Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) ·
+LangGraph · LangChain · OpenTelemetry · uv
 
-> **Status:** Phases 1–2 done (requirements, assumptions, system and agent
-> design, decision records, tested domain contracts). The service itself is built
-> from Phase 3 onwards; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
-> Setup and run instructions arrive with the service.
+> **Status:** Phases 1–3 done: requirements, design, decision records, tested
+> domain contracts, and the project foundation (config, logging, health checks,
+> worker skeleton, Docker, CI). Research endpoints arrive in Phase 5; see
+> [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Design at a glance
 
-- **Three agent architectures** that differ in who decides the next step: a ReAct
-  single agent, a planner with parallel workers, and a draft-critique-revise loop.
+- **Three agent architectures as LangGraph graphs** that differ in who decides the
+  next step: a ReAct cycle, a planner with parallel workers (`Send` fan-out), and a
+  draft-critique-revise loop.
 - **Durable background execution:** a Postgres job queue and a separate worker; a
   run orchestrator owns the run lifecycle.
-- **AI gateway:** a model router picks models by role, with fallback providers and
-  circuit breakers.
+- **AI gateway:** a model router picks LangChain chat models by role, with fallback
+  providers and circuit breakers.
 - **Guardrails** at input, runtime and output.
 - **API gateway layer:** request IDs, optional API keys, rate limits, idempotency,
   one error format.
 - **Observability and monitoring:** one trace per run in Jaeger, plus metrics,
-  correlated logs and SLOs.
-- **MCP:** an MCP-compatible tool registry, and the platform exposed as an MCP server.
+  correlated JSON logs and SLOs.
+- **MCP:** an MCP-compatible tool registry (via `langchain-mcp-adapters`), and the
+  platform exposed as an MCP server.
 - **Evaluation:** deterministic metrics plus a bias-controlled pairwise LLM judge,
   stored per comparison.
+
+## Quickstart
+
+Requirements: [uv](https://docs.astral.sh/uv/) and Docker. On Windows without
+`make`, use `./scripts/dev.ps1 <target>` with the same target names.
+
+```bash
+make install        # uv sync + pre-commit hooks
+make up             # db, jaeger, api, worker
+make ps             # all services healthy?
+curl localhost:8000/ready
+```
+
+With no `.env` file the stack uses offline fake providers, so it runs with no API
+keys. To use real providers, copy `.env.example` to `.env` and fill in the keys.
+
+| URL | What |
+|-----|------|
+| http://localhost:8000/docs | OpenAPI docs |
+| http://localhost:8000/health | Liveness (process is up) |
+| http://localhost:8000/ready | Readiness (database answers), 503 otherwise |
+| http://localhost:16686 | Jaeger trace UI (traces arrive in Phase 8) |
+
+### Running without Docker
+
+```bash
+uv sync
+docker compose up -d db                 # or any local Postgres 16
+make api                                # uvicorn with reload on :8000
+make worker                             # in a second terminal
+```
+
+## Configuration
+
+All settings come from environment variables (or `.env`), validated at startup by
+[app/core/config.py](app/core/config.py). Every variable is listed with comments in
+[.env.example](.env.example). The most important:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `DATABASE_URL` | compose Postgres on `localhost:5433` | Must use `postgresql+asyncpg://` |
+| `POSTGRES_HOST_PORT` | `5433` | Host port for the compose database; 5433 avoids a locally installed PostgreSQL on 5432 |
+| `LLM_PROVIDER` | `groq` (`fake` in compose without `.env`) | `groq`, `openrouter`, `gemini` or `fake` |
+| `JUDGE_PROVIDER` | `gemini` | Evaluation judge; use a different model family |
+| `SEARCH_PROVIDER` | `tavily` | `tavily`, `duckduckgo` or `fake` |
+| `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `TAVILY_API_KEY` | unset | Required only for the providers selected |
+| `API_KEYS` | unset (auth off) | JSON list of accepted `X-API-Key` values |
+| `LOG_JSON` | `true` | `false` for human-readable local logs |
+
+The API needs only a database. The worker checks the provider keys at startup and
+exits with a clear message naming any missing key.
+
+## Development
+
+| Task | Command |
+|------|---------|
+| Lint and format check | `make lint` |
+| Apply formatting | `make format` |
+| Strict type check | `make typecheck` |
+| Unit tests | `make test` |
+| Integration tests (needs Postgres) | `make test-integration` |
+| Everything CI runs | `make check` |
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint, type checks,
+all tests against a Postgres service, and a gitleaks secret scan. It needs no API
+keys. Pre-commit runs ruff and gitleaks before every commit.
 
 ## Documentation
 
@@ -37,15 +106,5 @@ PostgreSQL and traced with OpenTelemetry.
 | [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) | Ambiguities in the brief and the assumption made for each |
 | [docs/clarifications.md](docs/clarifications.md) | Questions sent to the hiring team and their answers |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: components, lifecycle, gateways, router, guardrails, observability, MCP |
-| [docs/ARCHITECTURES.md](docs/ARCHITECTURES.md) | The three agent architectures and their expected tradeoffs |
-| [docs/adr/](docs/adr/README.md) | Architecture decision records 001–008 |
-
-## Running the unit tests
-
-The Phase 2 contracts (run state machine, budget tracker, model router, circuit
-breaker, guardrail pipeline, tool registry, report model) have unit tests:
-
-```bash
-python -m pip install pydantic pytest
-python -m pytest tests/unit -q
-```
+| [docs/ARCHITECTURES.md](docs/ARCHITECTURES.md) | The three agent architectures, their LangGraph graphs and expected tradeoffs |
+| [docs/adr/](docs/adr/README.md) | Architecture decision records 001–009 |

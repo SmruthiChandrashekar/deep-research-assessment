@@ -40,9 +40,7 @@ class FailureCode(StrEnum):
     INTERNAL_ERROR = "internal_error"
 
 
-TERMINAL_STATUSES: frozenset[RunStatus] = frozenset(
-    {RunStatus.DONE, RunStatus.FAILED, RunStatus.CANCELLED}
-)
+TERMINAL_STATUSES: frozenset[RunStatus] = frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.CANCELLED})
 
 _TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
     RunStatus.QUEUED: frozenset({RunStatus.PLANNING, RunStatus.FAILED, RunStatus.CANCELLED}),
@@ -51,9 +49,7 @@ _TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
     RunStatus.PLANNING: frozenset(
         {RunStatus.RUNNING, RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.QUEUED}
     ),
-    RunStatus.RUNNING: frozenset(
-        {RunStatus.DONE, RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.QUEUED}
-    ),
+    RunStatus.RUNNING: frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.QUEUED}),
     RunStatus.DONE: frozenset(),
     RunStatus.FAILED: frozenset(),
     RunStatus.CANCELLED: frozenset(),

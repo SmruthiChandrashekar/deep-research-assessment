@@ -33,8 +33,8 @@ def test_legal_transitions(current, target):
 @pytest.mark.parametrize(
     ("current", "target"),
     [
-        (RunStatus.QUEUED, RunStatus.DONE),       # cannot skip the work
-        (RunStatus.DONE, RunStatus.RUNNING),      # terminal states are final
+        (RunStatus.QUEUED, RunStatus.DONE),  # cannot skip the work
+        (RunStatus.DONE, RunStatus.RUNNING),  # terminal states are final
         (RunStatus.FAILED, RunStatus.QUEUED),
         (RunStatus.PLANNING, RunStatus.DONE),
     ],

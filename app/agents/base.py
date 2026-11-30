@@ -5,6 +5,9 @@ The run orchestrator builds one ``RunContext`` per run and hands it to the chose
 tools, budgets, recording and guardrails come from the context, which keeps the
 comparison between architectures fair (requirement N11).
 
+Each architecture is a LangGraph ``StateGraph`` (docs/adr/009-langgraph-langchain.md);
+models and tools are LangChain objects handed out by the AI gateway and tool layer.
+
 The protocols below are implemented in later phases:
 ``ModelGateway`` (Phase 6), ``ResearchTools`` (Phase 6), ``StepRecorder`` (Phase 4).
 """
@@ -18,6 +21,8 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
+from langchain_core.language_models import BaseChatModel
+from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel
 
 from app.domain.report import ResearchReport
@@ -113,6 +118,11 @@ class BudgetTracker:
 class ModelGateway(Protocol):
     """AI gateway: callers pass a role; routing, fallback and accounting happen inside."""
 
+    def chat_model(self, role: ModelRole) -> BaseChatModel:
+        """LangChain model for ``role``: routed targets with rate limiting, retries and
+        fallbacks, ready for ``bind_tools`` or ``with_structured_output``."""
+        ...
+
     async def chat(
         self, role: ModelRole, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None = None
     ) -> Any: ...
@@ -139,7 +149,7 @@ class StepRecorder(Protocol):
 
 
 PhaseCallback = Callable[[RunPhase], Awaitable[None]]
-PlanSaver = Callable[[dict[str, Any], str], Awaitable[int]]   # (plan, reason) -> version
+PlanSaver = Callable[[dict[str, Any], str], Awaitable[int]]  # (plan, reason) -> version
 
 
 # --------------------------------------------------------------------------- context
@@ -168,10 +178,14 @@ class RunContext:
 
 @runtime_checkable
 class ResearchArchitecture(Protocol):
-    name: str                          # registry key: "react" | "plan_parallel" | "critique"
+    name: str  # registry key: "react" | "plan_parallel" | "critique"
     description: str
-    control_flow: str                  # who decides the next step, in one line
-    model_roles: Sequence[ModelRole]   # roles this architecture calls, for /architectures
-    allowed_tools: frozenset[str]      # enforced by the tool_allowlist guardrail
+    control_flow: str  # who decides the next step, in one line
+    model_roles: Sequence[ModelRole]  # roles this architecture calls, for /architectures
+    allowed_tools: frozenset[str]  # enforced by the tool_allowlist guardrail
+
+    def build_graph(self, ctx: RunContext) -> CompiledStateGraph[Any, Any, Any, Any]:
+        """The architecture's LangGraph graph; its shape is the architecture."""
+        ...
 
     async def run(self, ctx: RunContext) -> ResearchReport: ...

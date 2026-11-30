@@ -21,7 +21,9 @@ class StubGuardrail:
 
     async def check(self, value):
         if self.action is Action.REDACT:
-            return GuardrailResult(self.name, self.stage, self.action, "redacted", replacement=self.replacement)
+            return GuardrailResult(
+                self.name, self.stage, self.action, "redacted", replacement=self.replacement
+            )
         return GuardrailResult(self.name, self.stage, self.action, f"saw {value!r}")
 
 
@@ -78,10 +80,10 @@ def test_only_the_requested_stage_runs():
 
 
 def test_redact_without_replacement_is_rejected():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="replacement"):
         GuardrailResult("bad", Stage.OUTPUT, Action.REDACT)
 
 
 def test_duplicate_names_are_rejected():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="duplicate"):
         GuardrailPipeline([StubGuardrail("x", Stage.INPUT, Action.ALLOW)] * 2)

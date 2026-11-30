@@ -1,7 +1,7 @@
 # Agentic Deep Research Platform: 10-Phase Implementation Plan
 
 **Assessment:** RVAI Global, Backend / AI Engineering Intern (take-home)
-**Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) · Alembic · OpenTelemetry
+**Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) · Alembic · LangGraph · LangChain · OpenTelemetry
 **Time box:** 5–7 days from receipt
 
 ---
@@ -66,6 +66,7 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 8. **Run orchestrator** that alone owns the run lifecycle and state transitions; architectures plug in as strategies.
 9. **Monitoring beyond traces**: OpenTelemetry metrics at `/metrics`, logs correlated by `trace_id`, documented SLOs and alert rules.
 10. **Model Context Protocol (MCP)** in both directions: an MCP-compatible tool registry so agents can use allowlisted MCP servers, and the platform exposed as an MCP server over the same services as REST.
+11. **LangGraph and LangChain** (ADR 009): each architecture is a LangGraph `StateGraph` (cycle, `Send` fan-out, critic loop); LangChain provides chat models, tool calling, structured output and MCP adapters. Our router, breakers, budgets, guardrails and recorder wrap them.
 
 ### AI system design building blocks
 
@@ -80,6 +81,8 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 | Observability and monitoring | One trace per run; metrics catalogue; correlated logs; SLOs; alerts; optional Prometheus + Grafana | §9, ADR 002 | Phase 8 |
 | MCP (outbound) | Tool registry in MCP's shape; native and MCP providers; server allowlist; MCP output fenced | §16, ADR 008 | Phase 6 (registry in Phase 2) |
 | MCP (inbound) | `FastMCP` server at `/mcp` and over stdio: start, status, result, compare, list; report and trace resources | §16, ADR 008 | Phase 10 (after graded work) |
+| Agent orchestration framework | LangGraph `StateGraph` per architecture; graph diagrams generated from code; `recursion_limit` as a hard stop | `docs/ARCHITECTURES.md` §6, ADR 009 | Phase 7 |
+| Model and tool integrations | LangChain chat models (Groq, Gemini, OpenRouter, fake), `with_structured_output`, `with_retry`, `with_fallbacks`, `InMemoryRateLimiter`, `langchain-mcp-adapters`, a callback handler for steps and spans | §7, ADR 009 | Phase 6 |
 
 ---
 
@@ -166,8 +169,9 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
   ```
 - Tooling: `uv` for dependencies, `ruff` (lint and format), `mypy --strict` on `app/`, `pytest` with `pytest-asyncio`, and `pre-commit` with `gitleaks` so secrets can't be committed.
 - `docker-compose.yml` with `postgres:16`, `jaegertracing/all-in-one` (OTLP on 4317/4318, UI on 16686), `api`, and `worker`, plus healthchecks and `depends_on: condition: service_healthy`.
-- `Makefile` targets: `up`, `down`, `migrate`, `test`, `lint`, `e2e`, `benchmark`.
-- Typed settings from the environment with `pydantic-settings`, and `.env.example` documenting every variable. Fail fast on startup if a required key is missing for the selected provider.
+- `Makefile` targets: `install`, `up`, `down`, `logs`, `ps`, `api`, `worker`, `lint`, `format`, `typecheck`, `test`, `test-integration`, `check` (later phases add `migrate`, `e2e`, `benchmark`), mirrored by `scripts/dev.ps1` for Windows.
+- Typed settings from the environment with `pydantic-settings`, and `.env.example` documenting every variable. The worker fails fast if a selected provider's key is missing (blank counts as missing); the API needs only the database. Without a `.env`, compose runs the fake providers so the stack starts with no keys.
+- Dependencies locked in `uv.lock`, including LangGraph and LangChain integrations (ADR 009).
 - Structured JSON logging that includes `trace_id`, `span_id` and `run_id` on every line.
 - A GitHub Actions workflow that runs lint, type checks and tests against a Postgres service container.
 - Commit in small, meaningful steps per phase. Reviewers read the git history.
@@ -250,9 +254,10 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 
 **Goal:** Build reliable, rate-limit-aware and cost-accounted tools that every architecture shares.
 
-**LLM gateway (`tools/llm.py`)**
-- An `LLMClient` interface with `complete(messages, schema=None, tools=None)` and providers for Groq (fast agent loops), Gemini (judge, and as a different model family from the generator), OpenRouter (fallback), and **Fake** (deterministic, for tests and keyless demos). Check each provider's current free-tier models and limits before you pick defaults.
-- Structured output: validate JSON responses against Pydantic models and repair-retry once on validation failure.
+**LLM gateway (`app/llm/`, built on LangChain)**
+- `ModelGateway.chat_model(role)` returns a LangChain chat model: `ChatGroq` (fast agent loops), `ChatGoogleGenerativeAI` (judge, a different model family), `ChatOpenAI` pointed at OpenRouter (fallback), and a fake chat model (deterministic, for tests and keyless demos), each with an `InMemoryRateLimiter`, combined as `primary.with_retry(...).with_fallbacks([...])`. Check each provider's current free-tier models and limits before you pick defaults.
+- Structured output: `with_structured_output(PydanticModel)`, with one repair retry on validation failure.
+- A LangChain async callback handler records every model and tool call as a step row and an `llm.chat` / `tool.*` span, updates the run's token and cost usage, and reports success or failure to the provider's circuit breaker.
 - `tenacity` retries with exponential backoff and jitter on 429 and 5xx, honouring `Retry-After`. Use a per-provider token-bucket rate limiter, per-call timeouts and a fallback provider chain.
 - **Model router** (`app/llm/routing.py`, policy written in Phase 2): every call names a role; the router returns ordered targets, switches `worker`/`notes` to economy models when under 20% of budget remains, and skips providers whose breaker is open. Record `router.role`, `router.fallback_used` and `router.economy` on the span.
 - **Circuit breakers** (`app/llm/circuit_breaker.py`, written in Phase 2): one per provider, opening after 5 consecutive failures for 30 s. Client errors (4xx except 429) fail fast and never trigger a fallback.
@@ -277,6 +282,8 @@ Key design decisions (each gets a short ADR in `docs/adr/`):
 ## Phase 7: The three agent architectures
 
 **Goal:** Build three structurally distinct, defensible implementations behind one interface and registry. This is the 25% criterion, so it gets the most care.
+
+**LangGraph:** each architecture's `build_graph(ctx)` returns a compiled `StateGraph` (A: `agent ⇄ tools` cycle; B: `plan` → `Send` per sub-question → `worker` → `gap_check` → `synthesize`; C: `outline → research → draft → critique` with a conditional loop through `research → revise`). Budget checks open every node, `recursion_limit` is derived from the step budget, and a test renders each graph with `draw_mermaid()` and asserts its node set. Decide on `langgraph-checkpoint-postgres` (resume a retried run from its last node) after measuring retries.
 
 **Shared pieces:** `ResearchArchitecture` protocol, `ArchitectureRegistry` (which powers `/architectures`), `RunContext`, `Budget` enforcement (raise `BudgetExceeded`, which degrades to "synthesize with what we have" rather than failing), and a shared final `Synthesizer` that emits the structured report:
 ```json

@@ -32,9 +32,9 @@ class Tier(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ModelTarget:
-    provider: str          # "groq", "openrouter", "gemini", "fake"
+    provider: str  # "groq", "openrouter", "gemini", "fake"
     model: str
-    family: str            # model family, e.g. "llama", "gemini"; used for judge independence
+    family: str  # model family, e.g. "llama", "gemini"; used for judge independence
     tier: Tier
 
 
@@ -60,7 +60,9 @@ class RoutingDecision:
 class NoRouteAvailable(RuntimeError):
     def __init__(self, role: ModelRole, skipped: Iterable[str]) -> None:
         skipped = tuple(skipped)
-        super().__init__(f"no available model for role {role.value!r} (skipped: {', '.join(skipped) or 'none'})")
+        super().__init__(
+            f"no available model for role {role.value!r} (skipped: {', '.join(skipped) or 'none'})"
+        )
         self.role = role
         self.skipped = skipped
 

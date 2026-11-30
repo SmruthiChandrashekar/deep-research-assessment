@@ -12,7 +12,7 @@ class FakeClock:
 
 
 def test_budget_rejects_non_positive_limits():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="max_llm_calls"):
         Budget(max_llm_calls=0)
 
 

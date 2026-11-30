@@ -50,7 +50,8 @@ def test_no_available_provider_raises():
 def test_economy_route_used_when_budget_is_low():
     policy = RoutingPolicy(make_routes(), economy_routes={ModelRole.WORKER: Route((FAST,))})
     low = policy.resolve(ModelRole.WORKER, remaining_budget=0.1)
-    assert low.economy is True and low.targets == (FAST,)
+    assert low.economy is True
+    assert low.targets == (FAST,)
     normal = policy.resolve(ModelRole.WORKER, remaining_budget=0.9)
     assert normal.economy is False
 

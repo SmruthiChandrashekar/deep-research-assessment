@@ -1,6 +1,6 @@
 # ADR 008: Model Context Protocol (MCP) for tools and as a second interface
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by [ADR 009](009-langgraph-langchain.md)
 - **Requirements:** N13, N14
 
 ## Context

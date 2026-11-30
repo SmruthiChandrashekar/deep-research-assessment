@@ -19,7 +19,9 @@ class StubProvider:
         return ToolResult(tool=name, content=f"{self.name}:{name}")
 
 
-SEARCH = ToolSpec("web_search", "Search the web", {"type": "object", "properties": {"query": {"type": "string"}}})
+SEARCH = ToolSpec(
+    "web_search", "Search the web", {"type": "object", "properties": {"query": {"type": "string"}}}
+)
 FETCH = ToolSpec("fetch_page", "Fetch a page", source=ToolSource.MCP, server="fetch-server")
 
 
@@ -34,8 +36,14 @@ def test_native_and_mcp_tools_share_one_registry():
     run(registry.register(native))
     run(registry.register(mcp))
 
-    result = run(registry.call("fetch_page", {"url": "https://example.org"},
-                               architecture="react", allowed={"web_search", "fetch_page"}))
+    result = run(
+        registry.call(
+            "fetch_page",
+            {"url": "https://example.org"},
+            architecture="react",
+            allowed={"web_search", "fetch_page"},
+        )
+    )
     assert result.content == "mcp:fetch-server:fetch_page"
     assert mcp.calls == [("fetch_page", {"url": "https://example.org"})]
 

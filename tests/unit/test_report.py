@@ -5,19 +5,19 @@ from app.domain.report import Citation, ReportSection, ResearchReport
 
 
 def make_report(**overrides):
-    data = dict(
-        title="Solid-state batteries",
-        executive_summary="Promising but not yet at scale [1].",
-        sections=[
+    data = {
+        "title": "Solid-state batteries",
+        "executive_summary": "Promising but not yet at scale [1].",
+        "sections": [
             ReportSection(heading="Energy density", content="Higher in lab cells [1]."),
             ReportSection(heading="Manufacturing", content="Dendrites and cost remain issues [2]."),
         ],
-        limitations=["Few independent field tests."],
-        citations=[
+        "limitations": ["Few independent field tests."],
+        "citations": [
             Citation(number=1, source_id="s1", url="https://example.org/a", title="Study A"),
             Citation(number=2, source_id="s2", url="https://example.org/b"),
         ],
-    )
+    }
     data.update(overrides)
     return ResearchReport(**data)
 

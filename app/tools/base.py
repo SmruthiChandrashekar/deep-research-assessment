@@ -32,7 +32,7 @@ class ToolSpec:
     description: str
     input_schema: Mapping[str, Any] = field(default_factory=lambda: {"type": "object", "properties": {}})
     source: ToolSource = ToolSource.NATIVE
-    server: str | None = None        # MCP server name when source is MCP
+    server: str | None = None  # MCP server name when source is MCP
 
     def as_llm_tool(self) -> dict[str, Any]:
         """OpenAI-style function definition, used for LLM tool calling."""

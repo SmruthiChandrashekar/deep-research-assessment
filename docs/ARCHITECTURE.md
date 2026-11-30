@@ -23,6 +23,12 @@ agent designs) · [adr/](adr/README.md) (decision records)
 Constraints: Python, FastAPI, PostgreSQL; API only; free-tier LLM and search
 providers with low rate limits; a 5–7 day build.
 
+Frameworks: **LangGraph** runs each agent architecture as a `StateGraph`;
+**LangChain** supplies chat-model integrations, tool calling, structured output and
+MCP adapters. Routing policy, circuit breakers, budgets, guardrails, recording,
+the job queue and the API remain our own code
+([ADR 009](adr/009-langgraph-langchain.md)).
+
 ## 2. Component view
 
 ```mermaid
@@ -105,9 +111,9 @@ REST and MCP are two front doors to the same research services (§16).
 | **Research services** | Creating query/run/job rows, reading status, results, traces and comparisons | Transport (HTTP or MCP) | `app/services/` |
 | **Job queue** | Durable work items, claim, heartbeat, retry with backoff, stale-job reaper | What a job means | `app/worker/queue.py` |
 | **Run orchestrator** | Run lifecycle: state transitions, building the run context, deadline, cancellation, output guardrails, saving the report, triggering evaluation | How research is done | `app/orchestrator/` |
-| **Architecture strategies** | Control flow of research (who decides the next step) | Models, tools, persistence | `app/agents/` |
-| **AI gateway** | Model routing by role, fallback chains, circuit breakers, rate limits, retries, token and cost accounting, LLM spans | Prompts | `app/llm/` |
-| **Tool layer** | MCP-compatible tool registry; native search with fallback, safe fetching, content extraction, evidence notes, source dedup and caching; MCP client providers for allowlisted servers | Deciding what to search | `app/tools/` |
+| **Architecture strategies** | Control flow of research (who decides the next step), as one LangGraph `StateGraph` per architecture | Models, tools, persistence | `app/agents/` |
+| **AI gateway** | Model routing by role; building LangChain chat models per target with rate limiter, `with_retry` and `with_fallbacks`; circuit breakers; token and cost accounting | Prompts | `app/llm/` |
+| **Tool layer** | MCP-compatible tool registry exposed to agents as LangChain tools; native search with fallback, safe fetching, content extraction, evidence notes, source dedup and caching; MCP tools via `langchain-mcp-adapters` for allowlisted servers | Deciding what to search | `app/tools/` |
 | **Guardrail pipeline** | Running checks per stage and applying allow / flag / redact / block | Individual policies' business meaning | `app/guardrails/` |
 | **Run recorder** | One step row and one span per action, with parent/child links | Deciding what is worth recording | `app/agents/recorder.py` |
 | **Evaluator** | Deterministic metrics, grounding checks, pairwise LLM judging, ranking | Running research | `app/evaluation/` |
@@ -235,7 +241,12 @@ Orchestrator responsibilities, in order:
 ## 7. AI gateway
 
 Every LLM call from an architecture, the notes extractor or the evaluator goes
-through one gateway. Callers name a **role**, never a model.
+through one gateway. Callers name a **role**, never a model. The gateway returns a
+LangChain chat model for that role: the router picks the ordered targets
+(skipping providers whose breaker is open), each target becomes a LangChain model
+(`ChatGroq`, `ChatGoogleGenerativeAI`, `ChatOpenAI` pointed at OpenRouter, or a fake
+model) with an `InMemoryRateLimiter` and `with_retry`, and the chain is combined
+with `with_fallbacks`. A callback reports each outcome to the breakers.
 
 ```mermaid
 flowchart LR
@@ -351,7 +362,10 @@ Three signals, all correlated by `trace_id` and `run_id`
 
 OpenTelemetry SDK, exported over OTLP to Jaeger (`http://localhost:16686`). The
 API stores the W3C `traceparent` on the job row; the worker continues it, so a
-run is one trace across both processes.
+run is one trace across both processes. Inside the worker, LangGraph node
+executions become `agent.*` spans through the run recorder, and a LangChain
+callback handler turns every chat-model and tool call into `llm.chat` and `tool.*`
+spans with `gen_ai.*` attributes.
 
 ```text
 POST /research/query                      (api)
@@ -550,9 +564,9 @@ flowchart LR
 
 **Outbound (Phase 6).** Tools are described in MCP's shape: name, description and
 a JSON Schema for the input ([app/tools/base.py](../app/tools/base.py)). Native
-providers are the default; an `McpToolProvider` wraps a client session to a
-server listed in `MCP_SERVERS` and registers that server's tools in the same
-registry. Agents see one list of tools and cannot tell where a tool runs. The
+providers are the default; an `McpToolProvider` uses `langchain-mcp-adapters`
+(`MultiServerMCPClient`) to load the tools of servers listed in `MCP_SERVERS` and
+registers them in the same registry. Agents see one list of tools and cannot tell where a tool runs. The
 allowlist, fencing, budget and breaker rules apply equally to both kinds.
 
 **Inbound (Phase 10).** A `FastMCP` server mounted at `/mcp` (streamable HTTP) and

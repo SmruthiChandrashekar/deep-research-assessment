@@ -1,0 +1,47 @@
+# Common tasks. On Windows without make, use scripts/dev.ps1 (same targets).
+.DEFAULT_GOAL := help
+.PHONY: help install up down logs ps api worker lint format typecheck test test-integration check
+
+help:              ## List targets
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
+
+install:           ## Install dependencies and git hooks
+	uv sync
+	uv run pre-commit install
+
+up:                ## Build and start db, jaeger, api, worker
+	docker compose up -d --build
+
+down:              ## Stop the stack (data volume kept)
+	docker compose down
+
+logs:              ## Follow api and worker logs
+	docker compose logs -f api worker
+
+ps:                ## Show service health
+	docker compose ps
+
+api:               ## Run the API locally with reload (needs a database)
+	uv run uvicorn app.main:create_app --factory --reload --port 8000
+
+worker:            ## Run the worker locally
+	uv run python -m app.worker.main
+
+lint:              ## Lint and check formatting
+	uv run ruff check .
+	uv run ruff format --check .
+
+format:            ## Apply formatting and safe lint fixes
+	uv run ruff format .
+	uv run ruff check --fix .
+
+typecheck:         ## Strict type check of app/
+	uv run mypy
+
+test:              ## Unit tests (no database needed)
+	uv run pytest -m "not integration"
+
+test-integration:  ## Integration tests (needs DATABASE_URL pointing at Postgres)
+	uv run pytest -m integration
+
+check: lint typecheck test  ## Everything CI runs except integration tests

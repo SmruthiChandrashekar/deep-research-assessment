@@ -22,6 +22,12 @@ For each architecture, ask one question: **who decides what happens next?**
 The code that picks the next step is different in each one. That is the test we
 apply, and the one a reviewer can check in a minute.
 
+**Built with LangGraph** ([ADR 009](adr/009-langgraph-langchain.md)). Each
+architecture is its own `StateGraph`, so the difference is visible in the graph
+itself: a cycle for A, a `Send` fan-out for B, a critic-controlled loop for C. The
+diagrams below are what `graph.get_graph().draw_mermaid()` will produce from the
+code. Models, tools and structured output come from LangChain.
+
 ## 2. What all three share
 
 Keeping everything else identical means a difference in scores is caused by the
@@ -46,7 +52,9 @@ flowchart TB
 
 | Shared piece | Contract |
 |--------------|----------|
-| `ResearchArchitecture` protocol | `name`, `description`, `control_flow`, `model_roles`, `allowed_tools`, `async run(ctx) -> ResearchReport` ([app/agents/base.py](../app/agents/base.py)) |
+| `ResearchArchitecture` protocol | `name`, `description`, `control_flow`, `model_roles`, `allowed_tools`, `build_graph(ctx)` returning a compiled LangGraph graph, and `async run(ctx) -> ResearchReport` ([app/agents/base.py](../app/agents/base.py)) |
+| Models | LangChain chat models chosen per role by the model router, with retries and fallbacks (`with_retry`, `with_fallbacks`) |
+| Recording | A LangChain callback handler writes every model and tool call as a step row and an OpenTelemetry span; graph nodes record `agent.*` steps |
 | `RunContext` | Query, budget tracker, AI gateway, tools, recorder, guardrails, phase callback, limitations list |
 | Budget | Defaults: 12 steps, 15 searches, 40 LLM calls, 200k tokens, 300 s. Hitting a limit triggers early synthesis, not failure |
 | Tool registry | One MCP-compatible list of tools (native or from allowlisted MCP servers), filtered by each architecture's `allowed_tools` ([app/tools/base.py](../app/tools/base.py)) |
@@ -193,7 +201,49 @@ most LLM calls (draft, critique and revision each round). Risk of hedged,
 over-qualified prose; the critic can also be too easily satisfied, which is why
 the threshold is configurable.
 
-## 6. Expected comparison (to be replaced with measurements)
+## 6. LangGraph implementation
+
+All three graphs read and write a typed state. Fields shared by every graph:
+
+```python
+class BaseResearchState(TypedDict):
+    query: str
+    notes: Annotated[list[EvidenceNote], operator.add]  # appended by any node
+    sources: Annotated[list[SourceRef], operator.add]
+    limitations: Annotated[list[str], operator.add]
+    report: ResearchReport | None
+```
+
+| | A · `react` | B · `plan_parallel` | C · `critique` |
+|---|---|---|---|
+| Extra state | `messages` (with the `add_messages` reducer) | `plan`, `findings: Annotated[list[SubFinding], operator.add]` | `outline`, `draft`, `critique`, `round` |
+| Nodes | `agent`, `tools`, `synthesize` | `plan`, `worker`, `gap_check`, `synthesize` | `outline`, `research`, `draft`, `critique`, `revise` |
+| Edges | `START→agent`; `agent→tools` if the model called a tool, `agent→synthesize` on `finish` or budget; `tools→agent` | `START→plan`; `plan→worker` once per sub-question via `Send`; `worker→gap_check`; `gap_check→worker` (one extra round) or `→synthesize` | `START→outline→research→draft→critique`; `critique→research` if the score is below threshold and rounds remain, else `→END`; `research→revise→critique` |
+| Concurrency | none | LangGraph runs `Send` branches in parallel; `WORKER_FANOUT` caps them | follow-up searches inside `research` run with `asyncio.gather` |
+| Hard stop | `recursion_limit` from the step budget | same | same |
+
+```mermaid
+flowchart LR
+    subgraph A [A · react]
+        a0([START]) --> a1[agent] -- tool call --> a2[tools] --> a1
+        a1 -- finish / budget --> a3[synthesize] --> a4([END])
+    end
+    subgraph B [B · plan_parallel]
+        b0([START]) --> b1[plan] -- "Send × N" --> b2[worker] --> b3{gap_check}
+        b3 -- "gap, once" --> b2
+        b3 -- covered --> b4[synthesize] --> b5([END])
+    end
+    subgraph C [C · critique]
+        c0([START]) --> c1[outline] --> c2[research] --> c3[draft] --> c4{critique}
+        c4 -- "score below 8" --> c5[research] --> c6[revise] --> c4
+        c4 -- "score 8+ or max rounds" --> c7([END])
+    end
+```
+
+Budget checks run at the start of every node. When a node finds the budget spent,
+it routes straight to synthesis (A, B) or ends the loop (C) instead of raising.
+
+## 7. Expected comparison (to be replaced with measurements)
 
 | | A · ReAct | B · Plan + parallel | C · Critique |
 |---|---|---|---|
@@ -204,7 +254,7 @@ the threshold is configurable.
 | Main failure mode | Loops or stops early | Poor initial decomposition | Over-hedging, cost |
 | Best suited to | Narrow factual questions | Broad survey questions | Contested or high-stakes questions |
 
-## 7. How the comparison is judged
+## 8. How the comparison is judged
 
 Summary of [ADR 005](adr/005-evaluation-method.md); full method in `EVALUATION.md`
 (Phase 9).
@@ -218,6 +268,6 @@ Summary of [ADR 005](adr/005-evaluation-method.md); full method in `EVALUATION.m
 - **Stored:** per-run metrics, judge scores, rationale, judge model and prompt
   version, rank and winner.
 
-## 8. Measured results
+## 9. Measured results
 
 _Filled in after the Phase 9 benchmark. Only numbers from real runs go here._
