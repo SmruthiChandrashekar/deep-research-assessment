@@ -241,7 +241,8 @@ keys. Pre-commit runs ruff and gitleaks before every commit.
 | [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) | Ambiguities in the brief and the assumption made for each |
 | [docs/clarifications.md](docs/clarifications.md) | Questions sent to the hiring team and their answers |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: components, lifecycle, gateways, router, guardrails, observability, MCP |
-| [docs/ARCHITECTURES.md](docs/ARCHITECTURES.md) | The three agent architectures, their LangGraph graphs and expected tradeoffs |
+| [docs/ARCHITECTURES.md](docs/ARCHITECTURES.md) | The three agent architectures, their LangGraph graphs and measured tradeoffs |
+| [docs/EVALUATION.md](docs/EVALUATION.md) | How comparisons are scored (measured metrics + bias-controlled pairwise judge) and the benchmark results |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records 001–010 |
 | [docs/PHASES.md](docs/PHASES.md) | Every phase (1–10) explained with diagrams |
 | [docs/WORKFLOW.md](docs/WORKFLOW.md) | One request end to end, file by file, with an example |

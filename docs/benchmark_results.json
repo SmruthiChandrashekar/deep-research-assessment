@@ -1,0 +1,271 @@
+[
+  {
+    "number": 1,
+    "category": "factual",
+    "query": "How do heat pumps perform in cold climates?",
+    "comparison": {
+      "comparison_id": "69691031-1070-400a-9b61-5956862fdf81",
+      "query": "How do heat pumps perform in cold climates?",
+      "status": "done",
+      "runs": [
+        {
+          "run_id": "605f29a8-930b-4725-bac2-08a481497dab",
+          "architecture": "critique",
+          "status": "done",
+          "phase": null
+        },
+        {
+          "run_id": "73d953e2-7251-4411-91bb-3d899c171e89",
+          "architecture": "plan_parallel",
+          "status": "failed",
+          "phase": null
+        },
+        {
+          "run_id": "ed7e061d-74d5-47df-aadf-64be715237ac",
+          "architecture": "react",
+          "status": "done",
+          "phase": null
+        }
+      ],
+      "evaluations": [
+        {
+          "run_id": "605f29a8-930b-4725-bac2-08a481497dab",
+          "overall_score": 90.0,
+          "rank": 1,
+          "metrics": {
+            "claims": [
+              {
+                "cites": [
+                  1,
+                  2,
+                  6
+                ],
+                "claim": "Over\u2011sizing, inverter drives, and cold\u2011climate specific designs aim to mitigate these effects, but performance data are needed to assess real\u2011world viability [1][2][6].",
+                "label": "unsupported"
+              },
+              {
+                "cites": [
+                  11
+                ],
+                "claim": "Laboratory and field tests show mean COPs of 2.74 between 5\u202f\u00b0C and \u201310\u202f\u00b0C (median 2.62) [11].",
+                "label": "supported"
+              },
+              {
+                "cites": [
+                  2
+                ],
+                "claim": "Even at \u201315\u202f\u00b0C, modern units maintain COPs above 2.0, well exceeding the baseline of 1.0 for resistive heaters [2].",
+                "label": "supported"
+              },
+              {
+                "cites": [
+                  11
+                ],
+                "claim": "Manufacturer tests show Mitsubishi and Toshiba models keep COP >2 at \u201320\u202f\u00b0C and between 1.5\u20132 at \u201330\u202f\u00b0C, though performance tails off at the coldest points [11].",
+                "label": "partial"
+              },
+              {
+                "cites": [
+                  6
+                ],
+                "claim": "Inverter\u2011driven heat pumps use variable\u2011speed compressors and advanced refrigerants to sustain efficiency down to \u201325\u202f\u00b0C [6].",
+                "label": "supported"
+              },
+              {
+                "cites": [
+                  1
+                ],
+                "claim": "Cold\u2011climate heat pump (CCHP) designs specifically size compressors and heat exchangers for low\u2011temperature operation, as reflected in the Canadian seasonal COP data [1].",
+                "label": "unsupported"
+              },
+              {
+                "cites": [
+                  1
+                ],
+                "claim": "Canadian field measurements across Vancouver to Edmonton report seasonal\u2011average COPs of 2.4\u20132.9 for properly sized CCHPs [1].",
+                "label": "supported"
+              },
+              {
+                "cites": [
+                  11
+                ],
+                "claim": "In Alaska, a cold\u2011climate heat pump maintained COP 2 at \u201325\u202f\u00b0C and 1.8 at \u201335\u202f\u00b0C, demonstrating feasibility in sub\u2011arctic conditions [11].",
+                "label": "supported"
+              }
+            ],
+            "status": "done",
+            "tokens": 17745,
+            "partial": 1,
+            "quality": 0.8,
+            "cost_usd": 0.0,
+            "searches": 3,
+            "sections": 6,
+            "llm_calls": 10,
+            "supported": 5,
+            "unsupported": 2,
+            "claims_checked": 8,
+            "grounding_rate": 0.688,
+            "citations_valid": 21,
+            "latency_seconds": 174.7,
+            "source_coverage": 0.8,
+            "citation_density": 0.714,
+            "citation_validity": 1.0,
+            "citations_removed": 0,
+            "distinct_domains_cited": 4,
+            "distinct_sources_cited": 4
+          },
+          "architecture": "critique",
+          "judge_scores": {
+            "rubric": {
+              "depth": 9,
+              "clarity": 9.5,
+              "grounding": 9.5,
+              "relevance": 10,
+              "comprehensiveness": 9
+            },
+            "pairings": [
+              {
+                "result": "win",
+                "opponent": "react",
+                "reasoning": [
+                  "first as A: Report A provides far superior technical depth, detailing specific COP values and percentage capacity retention across precise temperature gradients down to -35 \u00b0C. It clearly explains the technical mechanisms\u2014such as inverter drives, variable-speed compressors, and defrost cycles\u2014that enable low-temperature operation. Report B relies on broad generalizations, lacks exact COP metrics, and provides minimal explanation of system mechanics in extreme cold.",
+                  "second as A: Report B provides significantly deeper quantitative analysis, including specific Coefficient of Performance (COP) metrics, capacity retention percentages, and field data from Alaska, Canada, and Scandinavia. It also clearly details the underlying technology, such as inverter drives and variable-speed compressors, that makes cold-climate operation possible. Report A is much higher-level and cites far fewer specific data points or engineering mechanisms."
+                ],
+                "consistent": true
+              }
+            ],
+            "win_rate": 1.0,
+            "component": 0.967,
+            "rubric_mean": 9.4
+          },
+          "judge_model": "gemini-3.5-flash",
+          "judge_prompt_version": "judge-v1",
+          "rationale": "Judge: won 1 of 1 pairings; rubric mean 9.4/10. Cited 4 sources from 4 domains; 100% of citations valid; 71% of paragraphs cited. Grounding: 5 supported, 1 partial, 2 unsupported of 8 sampled claims."
+        },
+        {
+          "run_id": "ed7e061d-74d5-47df-aadf-64be715237ac",
+          "overall_score": 51.3,
+          "rank": 2,
+          "metrics": {
+            "claims": [
+              {
+                "cites": [
+                  1
+                ],
+                "claim": "Cold\u2011climate heat pumps can be roughly twice as efficient as traditional fossil\u2011fuel heating systems when operating in cold weather, delivering significantly higher coefficient of performance (COP) than gas furnaces [1].",
+                "label": "partial"
+              },
+              {
+                "cites": [
+                  5
+                ],
+                "claim": "Standard air\u2011source heat pumps are rated to operate efficiently down to about 25\u202f\u00b0F, with a marked drop in performance once temperatures fall below 0\u202f\u00b0F [5].",
+                "label": "supported"
+              },
+              {
+                "cites": [
+                  5
+                ],
+                "claim": "Cold\u2011climate air\u2011source models extend this range, maintaining useful heating capacity at temperatures as low as \u201315\u202f\u00b0F to \u201320\u202f\u00b0F, and some manufacturers claim operation down to \u201322\u202f\u00b0F or \u201325\u202f\u00b0F while still providing heat [5].",
+                "label": "supported"
+              },
+              {
+                "cites": [
+                  5
+                ],
+                "claim": "Ground\u2011source (geothermal) heat pumps are largely unaffected by outdoor air temperature because they extract heat from the relatively constant ground temperature, remaining stable and efficient even in extreme cold [5].",
+                "label": "supported"
+              },
+              {
+                "cites": [
+                  1
+                ],
+                "claim": "Field testing in Maine confirmed that heat pumps can function effectively at \u201321\u202f\u00b0F, supporting the laboratory\u2011based low\u2011temperature ratings of cold\u2011climate units [1].",
+                "label": "partial"
+              },
+              {
+                "cites": [
+                  5
+                ],
+                "claim": "When outdoor temperatures drop below the efficient operating range of air\u2011source units\u2014particularly below 0\u202f\u00b0F for standard models and below \u201315\u202f\u00b0F for many cold\u2011climate models\u2014heat output can become insufficient, prompting the recommendation of backup heating (electric resistance or gas furnace) to",
+                "label": "partial"
+              }
+            ],
+            "status": "done",
+            "tokens": 17451,
+            "partial": 3,
+            "quality": 0.725,
+            "cost_usd": 0.0,
+            "searches": 2,
+            "sections": 3,
+            "llm_calls": 11,
+            "supported": 3,
+            "unsupported": 0,
+            "claims_checked": 6,
+            "grounding_rate": 0.75,
+            "citations_valid": 11,
+            "latency_seconds": 134.9,
+            "source_coverage": 0.4,
+            "citation_density": 0.75,
+            "citation_validity": 1.0,
+            "citations_removed": 0,
+            "distinct_domains_cited": 2,
+            "distinct_sources_cited": 2
+          },
+          "architecture": "react",
+          "judge_scores": {
+            "rubric": {
+              "depth": 5.5,
+              "clarity": 8.5,
+              "grounding": 8,
+              "relevance": 10,
+              "comprehensiveness": 6.5
+            },
+            "pairings": [
+              {
+                "result": "loss",
+                "opponent": "critique",
+                "reasoning": [
+                  "first as A: Report A provides far superior technical depth, detailing specific COP values and percentage capacity retention across precise temperature gradients down to -35 \u00b0C. It clearly explains the technical mechanisms\u2014such as inverter drives, variable-speed compressors, and defrost cycles\u2014that enable low-temperature operation. Report B relies on broad generalizations, lacks exact COP metrics, and provides minimal explanation of system mechanics in extreme cold.",
+                  "second as A: Report B provides significantly deeper quantitative analysis, including specific Coefficient of Performance (COP) metrics, capacity retention percentages, and field data from Alaska, Canada, and Scandinavia. It also clearly details the underlying technology, such as inverter drives and variable-speed compressors, that makes cold-climate operation possible. Report A is much higher-level and cites far fewer specific data points or engineering mechanisms."
+                ],
+                "consistent": true
+              }
+            ],
+            "win_rate": 0.0,
+            "component": 0.372,
+            "rubric_mean": 7.7
+          },
+          "judge_model": "gemini-3.5-flash",
+          "judge_prompt_version": "judge-v1",
+          "rationale": "Judge: won 0 of 1 pairings; rubric mean 7.7/10. Cited 2 sources from 2 domains; 100% of citations valid; 75% of paragraphs cited. Grounding: 3 supported, 3 partial, 0 unsupported of 6 sampled claims."
+        },
+        {
+          "run_id": "73d953e2-7251-4411-91bb-3d899c171e89",
+          "overall_score": 0.0,
+          "rank": 3,
+          "metrics": {
+            "status": "failed",
+            "tokens": 43754,
+            "quality": 0.0,
+            "cost_usd": 0.0,
+            "searches": 10,
+            "llm_calls": 24,
+            "error_code": "provider_unavailable",
+            "latency_seconds": 485.1
+          },
+          "architecture": "plan_parallel",
+          "judge_scores": {},
+          "judge_model": "gemini-3.5-flash",
+          "judge_prompt_version": "judge-v1",
+          "rationale": "Run failed (provider_unavailable); no report to evaluate."
+        }
+      ],
+      "winner_run_id": "605f29a8-930b-4725-bac2-08a481497dab",
+      "summary": "critique ranked first: critique (90.0), then react (51.3). Without a report: plan_parallel (failed). Judge gemini-3.5-flash compared 1 pair(s) in both orders; 1 of 1 verdicts agreed across orders (disagreements count as ties). Efficiency: react was fastest (134.9 s); react used the fewest tokens (17451). The winner used 1.0\u00d7 the tokens of react.",
+      "created_at": "2026-12-01T05:49:14.321478Z",
+      "finished_at": "2026-12-01T06:03:13.606257Z",
+      "wall_seconds": 842.6
+    }
+  }
+]

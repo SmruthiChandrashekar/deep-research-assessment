@@ -181,8 +181,10 @@ class EvaluationOut(BaseModel):
     overall_score: float
     rank: int
     metrics: dict[str, Any]
+    architecture: str
     judge_scores: dict[str, Any]
     judge_model: str
+    judge_prompt_version: str
     rationale: str
 
 

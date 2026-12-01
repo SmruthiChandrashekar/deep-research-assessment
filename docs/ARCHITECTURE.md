@@ -236,7 +236,10 @@ Orchestrator responsibilities, in order:
 5. Run output guardrails on the report; save it; move to `done`.
 6. On error, move to `failed` with a code; partial steps stay for `/trace`.
 7. If the run belongs to a comparison and it was the last to finish, enqueue
-   `evaluate_comparison` (row lock on the comparison prevents double enqueue).
+   `evaluate_comparison` (row lock on the comparison prevents double enqueue),
+   continuing the current trace so a comparison's runs and its evaluation are one
+   trace. The evaluator (measured metrics, grounding check, pairwise judge in both
+   orders) is described in [EVALUATION.md](EVALUATION.md).
 
 ## 7. AI gateway
 
@@ -304,14 +307,18 @@ Two routing rules beyond the table:
   backoff with jitter, honouring `Retry-After`).
 - **What does not:** 400-class errors such as invalid requests. Those indicate a
   bug, so they fail fast instead of being repeated against another provider.
-- **Circuit breaker per provider:** after 5 consecutive failures the breaker opens
-  and the router skips that provider for 30 seconds. Then it allows one probe
-  call (half-open): success closes it, failure reopens it. State changes are
-  logged and counted as metrics.
-- **Providers that cannot serve the model or the request** (401, 403, 404: wrong key, no
-  access, a retired model; 413: a request larger than the provider accepts) are skipped
-  without retries and the chain moves on; they also count against the
-  breaker.
+- **Circuit breaker per model** (`provider:model`, because providers limit each
+  model separately): after 5 consecutive failures the breaker opens and the router
+  skips that model for 30 seconds. Then it allows one probe call (half-open):
+  success closes it, failure reopens it. State changes are logged and counted as
+  metrics.
+- **Targets that cannot serve the model or the request** (401, 403, 404: wrong key, no
+  access, a retired model; 413: a request larger than the provider accepts; a 429
+  for a *daily* quota, which resets in hours) are skipped without retries and the
+  chain moves on; they also count against the breaker.
+- **Chain order:** the role's model, then the same provider's other tier (its quota
+  is separate: when Groq's 20b runs out of daily tokens, 120b usually still works),
+  then other keyed providers.
 - **Writers never fall back to the judge's model family**, so the judge cannot end up
   grading a report its own family wrote.
 - **Free-tier throughput:** a tokens-per-minute limiter per *model* (Groq limits each

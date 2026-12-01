@@ -25,7 +25,7 @@ import time
 import uuid
 from typing import Any
 
-from opentelemetry import trace
+from opentelemetry import propagate, trace
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -334,8 +334,20 @@ class RunOrchestrator:
     async def _maybe_start_evaluation(self, comparison_id: uuid.UUID) -> None:
         try:
             async with self.sessions() as session, session.begin():
-                if await comparison_service.start_evaluation_if_ready(session, comparison_id):
-                    log.info("comparison evaluation queued", extra={"comparison_id": str(comparison_id)})
+                # Continue the current trace, so a comparison's runs and its
+                # evaluation are one trace (the runs share the /compare request's).
+                carrier: dict[str, str] = {}
+                propagate.inject(carrier)
+                queued = await comparison_service.advance(
+                    session,
+                    comparison_id,
+                    traceparent=carrier.get("traceparent"),
+                    max_attempts=self.runtime.settings.job_max_attempts if self.runtime else 3,
+                )
+                if queued:
+                    log.info(
+                        "comparison advanced", extra={"comparison_id": str(comparison_id), "queued": queued}
+                    )
         except Exception:
             log.exception(
                 "could not queue comparison evaluation", extra={"comparison_id": str(comparison_id)}

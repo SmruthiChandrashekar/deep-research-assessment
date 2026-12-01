@@ -276,7 +276,7 @@ flowchart LR
 - **Schemas** the model fills reject unknown fields, so an answer that echoes the
   schema triggers the repair retry instead of parsing as empty.
 
-## 7. Expected comparison (to be replaced with measurements)
+## 7. Expected comparison, and what was measured
 
 | | A · ReAct | B · Plan + parallel | C · Critique |
 |---|---|---|---|
@@ -286,6 +286,20 @@ flowchart LR
 | Grounding | Variable | Good per section | Highest |
 | Main failure mode | Loops or stops early | Poor initial decomposition | Over-hedging, cost |
 | Best suited to | Narrow factual questions | Broad survey questions | Contested or high-stakes questions |
+
+**Measured so far** (real providers; details and the benchmark table in
+[EVALUATION.md](EVALUATION.md)):
+
+| | A · ReAct | B · Plan + parallel | C · Critique |
+|---|---|---|---|
+| Comparison on "heat pumps in cold climates" | 51.3, lost to C in both orders | failed (economy-route bug, fixed) | **90.0, winner**, rubric 9.4 vs 7.7 |
+| Time / tokens / model calls | 135 s / 17.5k / 11 | — | 175 s / 17.7k / 10 |
+| Sources cited · grounding (sampled claims) | 2 · 3 supported, 3 partial | 16 in its Phase 7 run | 4 · 5 supported, 1 partial, 2 unsupported |
+
+The predictions held where measured: C's critique loop produced the deepest report
+for about the same tokens as A, B is the broadest and the most expensive. One
+surprise: C's richer report also had the most unsupported claims, which only
+the grounding check caught.
 
 ## 8. How the comparison is judged
 

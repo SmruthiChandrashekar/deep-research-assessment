@@ -70,6 +70,14 @@ MCP_TOOL_CALLS = Counter(
     "mcp_tool_calls_total", "Calls to external MCP tools.", ["server", "tool", "outcome"]
 )
 
+# ------------------------------------------------------------------ worker: evaluation
+EVAL_JUDGMENTS = Counter(
+    "eval_pairwise_judgments_total",
+    "Pairwise judgments; position_bias means the two orders disagreed (counted as a tie).",
+    ["agreement"],
+)
+COMPARISONS = Counter("comparisons_evaluated_total", "Evaluated comparisons.", ["winner_architecture"])
+
 BREAKER_VALUES = {"closed": 0, "half_open": 1, "open": 2}
 
 

@@ -88,8 +88,10 @@ async def test_compare_runs_every_architecture_then_closes_the_comparison(client
     comparison = (await client.get(f"/research/compare/{comparison_id}")).json()
     assert comparison["status"] == "done"
     assert {r["status"] for r in comparison["runs"]} == {"done"}
-    assert "Phase 9" in comparison["summary"]
+    assert "ranked first" in comparison["summary"]
     assert comparison["query"] == QUERY
+    assert len(comparison["evaluations"]) == 3
+    assert comparison["winner_run_id"] == comparison["evaluations"][0]["run_id"]
 
 
 class SlowArchitecture:

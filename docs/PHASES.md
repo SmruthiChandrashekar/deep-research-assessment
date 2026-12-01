@@ -14,7 +14,7 @@ along the way, and how it was verified.
 | 6 | AI gateway (models) and tool layer | Done |
 | 7 | The three agent architectures (LangGraph) | Done (verified on real providers) |
 | 8 | Observability and monitoring (OpenTelemetry, Jaeger, metrics) | Done |
-| 9 | Evaluation and comparison (LLM judge, benchmark) | Planned |
+| 9 | Evaluation and comparison (LLM judge, benchmark) | Done (benchmark pending quota) |
 | 10 | Hardening, docs, Postman, MCP server, submission | Planned (Postman collection already exists) |
 
 Related reading: [WORKFLOW.md](WORKFLOW.md) (one request end to end),
@@ -485,34 +485,83 @@ was provisioned.
 
 ---
 
-## Phase 9: Evaluation and comparison (planned)
+## Phase 9: Evaluation and comparison
 
 **Goal.** A concrete, stored, reproducible judgment of which architecture did
-better (20% criterion). Today `/compare` runs all three and closes the comparison
-with a placeholder summary.
+better (the 20% criterion). Full method and findings: [EVALUATION.md](EVALUATION.md).
 
 ```mermaid
-flowchart LR
-    Q["POST /research/compare"] --> R1["run: react"] & R2["run: plan_parallel"] & R3["run: critique"]
-    R1 & R2 & R3 --> L{"last run finished?"}
-    L -- yes --> EJ["evaluate_comparison job"]
-    EJ --> D["Deterministic metrics<br/>sources, citation validity,<br/>uncited paragraphs, cost, latency"]
-    EJ --> GR["Grounding check<br/>sampled claims vs quotes"]
-    EJ --> J["Pairwise LLM judge<br/>both orders, names hidden,<br/>different model family"]
-    D & GR & J --> S["overall score, rank, winner"]
+flowchart TB
+    Q["POST /research/compare"] --> R1["run: react"]
+    R1 -- "ends → advance()" --> R2["run: plan_parallel"]
+    R2 -- "ends → advance()" --> R3["run: critique"]
+    R3 -- "last run ends → advance()" --> EJ["evaluate_comparison job"]
+    EJ --> D["Measured metrics<br/>citation validity and density,<br/>source coverage, efficiency"]
+    EJ --> GR["Grounding check<br/>8 sampled claims per run<br/>vs stored source text"]
+    EJ --> J["Pairwise judge<br/>both orders, blind A/B,<br/>different model family"]
+    D & GR & J --> S["score, rank, winner, summary"]
     S --> DB[("evaluations table")]
 ```
 
-**Planned work**
+Runs go **one at a time** by default (`COMPARISON_SEQUENTIAL=true`):
+`services/comparisons.py` → `advance()` queues the next waiting run when one ends,
+and the evaluation when the last one ends. On a free tier, parallel runs share one
+per-model token budget, slow each other down, and stop having comparable latencies.
 
-1. `app/evaluation/metrics.py`: deterministic metrics from stored data
-   (citation stats already saved by Phase 7).
-2. `app/evaluation/judge.py`: rubric (comprehensiveness, depth, grounding,
-   relevance, clarity), pairwise in both orders, inconsistent verdicts become ties.
-3. `app/evaluation/comparator.py`: combine (60% judge, 40% deterministic),
-   rank, store, set the winner; replaces the placeholder evaluation.
-4. `scripts/benchmark.py`: ten queries, results table in `docs/EVALUATION.md`
-   (real numbers only).
+**Two layers, because neither is trustworthy alone**
+
+| Layer | File | What it measures |
+|-------|------|------------------|
+| Measured | `app/evaluation/metrics.py` | Citation validity, citation density (paragraphs with a citation), source coverage (full credit at 5 distinct sources), efficiency (latency, calls, tokens, cost, reported apart from quality). Up to 8 cited sentences per run are sampled, seeded by the run id |
+| Grounding | `app/evaluation/judge.py` → `check_grounding()` | One judge call per run labels each sampled claim *supported*, *partial* or *unsupported* against the cited sources' stored text |
+| Pairwise judge | `app/evaluation/judge.py` → `judge_pair()` | Rubric 1–10 (comprehensiveness, depth, grounding, relevance, clarity) and a preference. Each pair is judged in both orders with reports labelled A and B; if the orders disagree it is a tie, flagged as position bias |
+
+**Score** (`app/evaluation/scoring.py`)
+
+```text
+quality         = mean of validity, density, coverage, grounding (each 0–1)
+judge component = 0.5 × rubric (1–10 scaled to 0–1) + 0.5 × pairwise win rate
+overall         = 100 × (0.6 × judge component + 0.4 × quality)
+```
+
+Without a judge (only one report, or the judge unavailable) the score is
+`100 × quality` and the summary says so. Failed runs score 0 and rank last.
+
+**What was built:** `app/evaluation/` (`metrics.py`, `judge.py`, `scoring.py`,
+`evaluator.py`, `prompts.py` with version `judge-v1`, `schemas.py`); the
+`evaluate_comparison` job (load, then evaluate with no database transaction open
+while models are called, then store under a row lock; a retried job replaces its
+rows); judge calls recorded as spans in the comparison's trace;
+`architecture` and `judge_prompt_version` in the evaluations API; metrics
+`eval_pairwise_judgments_total{agreement}` and `comparisons_evaluated_total`;
+`scripts/benchmark.py` (10 queries, 2 per category, `--limit`, `--only`,
+`--append`), writing the table in `docs/EVALUATION.md` and
+`docs/benchmark_results.json`.
+
+**Measured so far** (one real comparison: "How do heat pumps perform in cold
+climates?", Groq gpt-oss writers, Gemini judge, Tavily):
+
+| Architecture | Overall | Judge rubric mean | Grounding (supported / partial / unsupported) | Sources cited | Latency |
+|---|---|---|---|---|---|
+| critique | **90.0** (winner) | 9.4 | 5 / 1 / 2 | 4 | 175 s |
+| react | 51.3 | 7.7 | 3 / 3 / 0 | 2 | 135 s |
+| plan_parallel | failed (economy-route bug, now fixed) | | | | |
+
+The judge preferred critique in both orders. The measured layer added nuance the
+judge missed: critique's richer report had 2 unsupported claims, react's none.
+The full 10-query benchmark is waiting on free-tier quota.
+
+**Found by running real comparisons, and fixed:** parallel runs starved each
+other (now sequential); a Groq daily-quota 429 was retried as if transient (now
+"unusable": skip to the next target); circuit breakers are per `provider:model`
+(`ModelTarget.key`); each chain tries the same provider's other model first
+(20b ↔ 120b); economy mode moves planner and critic to the fast chain and never
+drops fallbacks; stored source excerpts are as long as what the notes model read
+(`NOTES_MAX_CHARS_PER_SOURCE`), so grounding is checked against the same text.
+
+**Verified:** 228 tests, including a consistent judge deciding the winner,
+position bias cancelled by swapping orders, completion on measured metrics when
+the judge is down, and sequential runs that skip cancelled ones.
 
 ---
 

@@ -91,7 +91,8 @@ class CircuitBreaker:
 
 
 class BreakerRegistry:
-    """One breaker per provider, created on first use."""
+    """One breaker per key, created on first use: ``provider:model`` for models
+    (providers limit each model separately), ``search:<provider>`` for search."""
 
     def __init__(self, **breaker_kwargs: object) -> None:
         self._kwargs = breaker_kwargs

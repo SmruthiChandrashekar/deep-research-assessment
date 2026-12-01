@@ -48,10 +48,20 @@ UNUSABLE_STATUS = frozenset({401, 403, 404, 413})
 _UNUSABLE_NAME_HINTS = ("NotFound", "PermissionDenied", "Authentication", "Unauthorized", "TooLarge")
 
 
+# A daily quota resets in hours, not seconds: retrying burns time, the next model may work.
+_DAILY_QUOTA_HINTS = ("tokens per day", "requests per day", "(TPD)", "(RPD)", "per day")
+
+
+def is_daily_quota(exc: BaseException) -> bool:
+    return any(hint in str(exc) for hint in _DAILY_QUOTA_HINTS)
+
+
 def is_provider_unusable(exc: BaseException) -> bool:
-    """Wrong key, no access, a retired model, or a request too large for this
-    provider: retrying the same provider is pointless, but the next provider in the
-    chain may work."""
+    """Wrong key, no access, a retired model, a request too large for this
+    provider, or its daily quota used up: retrying the same model is pointless, but
+    the next target in the chain may work."""
+    if is_daily_quota(exc):
+        return True
     status = status_code_of(exc)
     if status is not None:
         return status in UNUSABLE_STATUS
@@ -61,6 +71,8 @@ def is_provider_unusable(exc: BaseException) -> bool:
 def is_retryable(exc: BaseException) -> bool:
     if isinstance(exc, ProviderUnavailable | TransientProviderError):
         return True
+    if is_daily_quota(exc):
+        return False  # a 429, but not one that clears in seconds
     # A model that ignores a forced tool call (Groq: 400 "tool_use_failed") often
     # complies on the next attempt.
     if "tool_use_failed" in str(exc):

@@ -137,7 +137,7 @@ async def test_provider_outage_fails_the_run_with_provider_unavailable(
     monkeypatch.setattr(orchestrator_module, "get_architecture", lambda name: ModelCallingArchitecture())
     for target in runtime.gateway.policy.resolve(ModelRole.PLANNER).targets:
         for _ in range(runtime.settings.breaker_failure_threshold):
-            runtime.gateway.breakers.get(target.provider).record_failure()
+            runtime.gateway.breakers.get(target.key).record_failure()
     run_id = (await client.post("/research/query", json={"query": QUERY, "architecture": "react"})).json()[
         "run_id"
     ]

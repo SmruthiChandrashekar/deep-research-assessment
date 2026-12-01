@@ -1,19 +1,26 @@
-"""Comparisons: one run per architecture for the same query, then an evaluation."""
+"""Comparisons: one run per architecture for the same query, then an evaluation.
+
+Runs are **sequential** by default (``COMPARISON_SEQUENTIAL=true``): only the first
+run is queued, and each run that ends starts the next. Free tiers limit tokens per
+minute per model, so three architectures running at once slow each other down
+and their latencies stop being comparable; one at a time, each gets the same
+conditions. With ``false`` all runs are queued at once (for paid tiers).
+"""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import repositories as repo
-from app.db.models import Comparison, ResearchQuery, ResearchRun
+from app.db.models import Comparison, Job, ResearchQuery, ResearchRun
 from app.domain.enums import ComparisonStatus, JobType
+from app.domain.run_state import RunStatus, is_terminal
 from app.guardrails.base import GuardrailResult
 
 
@@ -34,11 +41,12 @@ async def create(
     traceparent: str | None = None,
     trace_id: str | None = None,
     max_attempts: int = 3,
+    sequential: bool = True,
 ) -> ComparisonCreated:
     query = await repo.runs.create_query(session, query_text)
     comparison = await repo.comparisons.create(session, query)
     runs: dict[str, ResearchRun] = {}
-    for name in architectures:
+    for i, name in enumerate(architectures):
         run = await repo.runs.create_run(
             session,
             query=query,
@@ -48,13 +56,14 @@ async def create(
             trace_id=trace_id,
         )
         await repo.guardrail_events.record(session, findings, run_id=run.id, request_id=request_id)
-        await repo.jobs.enqueue(
-            session,
-            JobType.RUN_RESEARCH,
-            {"run_id": str(run.id)},
-            traceparent=traceparent,
-            max_attempts=max_attempts,
-        )
+        if i == 0 or not sequential:
+            await repo.jobs.enqueue(
+                session,
+                JobType.RUN_RESEARCH,
+                {"run_id": str(run.id)},
+                traceparent=traceparent,
+                max_attempts=max_attempts,
+            )
         runs[name] = run
     return ComparisonCreated(comparison, runs)
 
@@ -73,32 +82,56 @@ async def get(session: AsyncSession, comparison_id: uuid.UUID) -> ComparisonView
     return ComparisonView(comparison, text or "")
 
 
-async def start_evaluation_if_ready(
-    session: AsyncSession, comparison_id: uuid.UUID, *, traceparent: str | None = None
-) -> bool:
-    """Called whenever a run in the comparison ends. Locks the comparison row, so
-    when the last two runs finish at the same moment only one enqueues the
-    evaluation. Returns True if this call enqueued it."""
+async def advance(
+    session: AsyncSession,
+    comparison_id: uuid.UUID,
+    *,
+    traceparent: str | None = None,
+    max_attempts: int = 3,
+) -> str | None:
+    """Move a comparison forward. Called whenever one of its runs ends (finished,
+    failed, cancelled or given up by the reaper). Locks the comparison row, so two
+    runs ending at once cannot both act.
+
+    - A run is still active (it has a job and has not ended): nothing to do.
+    - A run is waiting without a job (sequential mode): queue it, return ``"run"``.
+    - Every run has ended: queue the evaluation, return ``"evaluation"``.
+    """
     comparison = await repo.comparisons.get(session, comparison_id, for_update=True)
     if comparison is None or comparison.status is not ComparisonStatus.PENDING:
-        return False
-    if not await repo.comparisons.all_runs_terminal(session, comparison_id):
-        return False
-    comparison.status = ComparisonStatus.EVALUATING
+        return None
+    runs = sorted(comparison.runs, key=lambda r: (r.created_at, str(r.id)))
+    if all(is_terminal(r.status) for r in runs):
+        comparison.status = ComparisonStatus.EVALUATING
+        await repo.jobs.enqueue(
+            session,
+            JobType.EVALUATE_COMPARISON,
+            {"comparison_id": str(comparison_id)},
+            traceparent=traceparent,
+        )
+        await session.flush()
+        return "evaluation"
+    with_job = set(
+        (
+            await session.execute(
+                select(Job.payload["run_id"].astext).where(
+                    Job.type == JobType.RUN_RESEARCH,
+                    Job.payload["run_id"].astext.in_([str(r.id) for r in runs]),
+                )
+            )
+        ).scalars()
+    )
+    if any(str(r.id) in with_job and not is_terminal(r.status) for r in runs):
+        return None
+    waiting = next((r for r in runs if r.status is RunStatus.QUEUED and str(r.id) not in with_job), None)
+    if waiting is None:
+        return None
     await repo.jobs.enqueue(
-        session, JobType.EVALUATE_COMPARISON, {"comparison_id": str(comparison_id)}, traceparent=traceparent
+        session,
+        JobType.RUN_RESEARCH,
+        {"run_id": str(waiting.id)},
+        traceparent=traceparent,
+        max_attempts=max_attempts,
     )
     await session.flush()
-    return True
-
-
-async def evaluate_placeholder(session: AsyncSession, comparison_id: uuid.UUID) -> None:
-    """Stand-in for the Phase 9 evaluator: closes the comparison without scores."""
-    comparison = await repo.comparisons.get(session, comparison_id, for_update=True)
-    if comparison is None or comparison.status is not ComparisonStatus.EVALUATING:
-        return
-    statuses = ", ".join(f"{r.architecture}={r.status.value}" for r in comparison.runs)
-    comparison.status = ComparisonStatus.DONE
-    comparison.summary = f"Placeholder: all runs finished ({statuses}). Scoring arrives in Phase 9."
-    comparison.finished_at = datetime.now(UTC)
-    await session.flush()
+    return "run"

@@ -103,7 +103,15 @@ def policy_from_settings(settings: Settings) -> RoutingPolicy:
     def chain(tier: str) -> tuple[ModelTarget, ...]:
         if primary == "fake":
             return (targets["fake"][tier],)
-        return (targets[primary][tier], *(targets[p][tier] for p in fallbacks))
+        # The primary provider's other tier comes first: providers limit each model
+        # separately, so when one model's quota runs out its sibling usually still works.
+        sibling = targets[primary]["fast" if tier == "strong" else "strong"]
+        own = (
+            (targets[primary][tier], sibling)
+            if sibling.model != targets[primary][tier].model
+            else (targets[primary][tier],)
+        )
+        return (*own, *(targets[p][tier] for p in fallbacks))
 
     judge = settings.judge_provider
     if judge == "fake":
@@ -132,9 +140,13 @@ def policy_from_settings(settings: Settings) -> RoutingPolicy:
         ModelRole.SYNTHESIZER: Route(strong, temperature=0.3),
         ModelRole.JUDGE: Route(judge_chain, temperature=0.0),
     }
+    # Near the end of the budget, planning and critique move to the fast chain (cheaper
+    # first, the strong model still a fallback). The synthesizer stays strong: the
+    # final report is where quality matters most. No route ever loses its fallbacks:
+    # an economy route without them once failed a run when the fast model's quota ran out.
     economy = {
-        ModelRole.WORKER: Route(fast[:1], temperature=0.2),
-        ModelRole.NOTES: Route(fast[:1], temperature=0.0),
+        ModelRole.PLANNER: Route(fast, temperature=0.2),
+        ModelRole.CRITIC: Route(fast, temperature=0.0),
     }
     return RoutingPolicy(routes, economy)
 

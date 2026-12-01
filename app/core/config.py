@@ -104,6 +104,9 @@ class Settings(BaseSettings):
     job_stale_after_seconds: float = Field(default=60.0, gt=0)  # reaper requeues after this
     reaper_interval_seconds: float = Field(default=30.0, gt=0)
     job_max_attempts: int = Field(default=3, ge=1, le=10)
+    # Comparisons run their architectures one at a time: free tiers share one per-model
+    # token budget, so parallel runs slow each other and their latencies stop being comparable.
+    comparison_sequential: bool = True
     cancel_poll_seconds: float = Field(default=2.0, gt=0)
     worker_fanout: int = Field(default=4, ge=1, le=16)
     sources_per_question: int = Field(default=2, ge=1, le=10)  # sources each sub-question reads

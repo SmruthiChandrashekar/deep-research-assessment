@@ -37,6 +37,12 @@ class ModelTarget:
     family: str  # model family, e.g. "llama", "gemini"; used for judge independence
     tier: Tier
 
+    @property
+    def key(self) -> str:
+        """Circuit-breaker key. Per model, because providers limit each model
+        separately (Groq's daily token cap is per model)."""
+        return f"{self.provider}:{self.model}"
+
 
 @dataclass(frozen=True, slots=True)
 class Route:
@@ -104,13 +110,18 @@ class RoutingPolicy:
         """Pick the ordered targets for ``role``.
 
         ``remaining_budget`` is the fraction of the run budget left (0–1).
-        ``unavailable_providers`` are providers whose circuit breaker is open.
+        ``unavailable_providers`` are open circuit breakers: a whole provider
+        (``"groq"``) or one model (``"groq:openai/gpt-oss-20b"``).
         """
         economy = remaining_budget < self._threshold and role in self._economy
         route = self._economy[role] if economy else self._routes[role]
         blocked = set(unavailable_providers)
-        targets = tuple(t for t in route.targets if t.provider not in blocked)
-        skipped = tuple(dict.fromkeys(t.provider for t in route.targets if t.provider in blocked))
+
+        def is_blocked(t: ModelTarget) -> bool:
+            return t.provider in blocked or t.key in blocked
+
+        targets = tuple(t for t in route.targets if not is_blocked(t))
+        skipped = tuple(dict.fromkeys(t.key for t in route.targets if is_blocked(t)))
         if not targets:
             raise NoRouteAvailable(role, skipped)
         return RoutingDecision(role, targets, route.temperature, economy, skipped)

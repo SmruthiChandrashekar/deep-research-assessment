@@ -290,14 +290,16 @@ async def get_trace(run_id: uuid.UUID, session: Session, settings: AppSettings) 
     responses={**NOT_FOUND, 409: {"description": "The run already finished"}},
     summary="Cancel a run",
 )
-async def cancel_run(run_id: uuid.UUID, session: Session) -> RunStatusOut:
+async def cancel_run(run_id: uuid.UUID, session: Session, settings: AppSettings) -> RunStatusOut:
     """A queued run never starts. A running run stops within a few seconds; the
     steps recorded so far stay available through `/trace`."""
     try:
         async with session.begin():
             run = await research_service.cancel(session, run_id)
             if run.comparison_id is not None:
-                await comparison_service.start_evaluation_if_ready(session, run.comparison_id)
+                await comparison_service.advance(
+                    session, run.comparison_id, max_attempts=settings.job_max_attempts
+                )
     except RunNotFound:
         raise _not_found("Run", run_id) from None
     except research_service.RunAlreadyFinished as exc:
@@ -338,6 +340,7 @@ async def compare(
             traceparent=traceparent,
             trace_id=trace_id,
             max_attempts=settings.job_max_attempts,
+            sequential=settings.comparison_sequential,
         )
     comparison_id = created.comparison.id
     response.headers["Location"] = f"/research/compare/{comparison_id}"
@@ -357,6 +360,7 @@ async def get_comparison(comparison_id: uuid.UUID, session: Session) -> Comparis
     if view is None:
         raise _not_found("Comparison", comparison_id)
     c = view.comparison
+    architectures = {r.id: r.architecture for r in c.runs}
     return ComparisonOut(
         comparison_id=c.id,
         query=view.query,
@@ -368,11 +372,13 @@ async def get_comparison(comparison_id: uuid.UUID, session: Session) -> Comparis
         evaluations=[
             EvaluationOut(
                 run_id=e.run_id,
+                architecture=architectures.get(e.run_id, ""),
                 overall_score=e.overall_score,
                 rank=e.rank,
                 metrics=e.metrics,
                 judge_scores=e.judge_scores,
                 judge_model=e.judge_model,
+                judge_prompt_version=e.judge_prompt_version,
                 rationale=e.rationale,
             )
             for e in sorted(c.evaluations, key=lambda e: e.rank)

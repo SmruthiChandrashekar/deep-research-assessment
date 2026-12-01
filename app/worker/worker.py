@@ -23,6 +23,7 @@ from app.core.config import Settings
 from app.db import repositories as repo
 from app.domain.enums import JobStatus, JobType
 from app.domain.run_state import FailureCode, InvalidTransition, RunStatus
+from app.evaluation.evaluator import evaluate_comparison
 from app.orchestrator.orchestrator import RunOrchestrator
 from app.runtime import ResearchRuntime
 from app.services import comparisons as comparison_service
@@ -56,6 +57,7 @@ class Worker:
         )
         self.worker_id = worker_id or default_worker_id()
         self.retry_base_delay_seconds = retry_base_delay_seconds
+        self.runtime = runtime
         self.handlers: dict[JobType, Handler] = {
             JobType.RUN_RESEARCH: self._run_research,
             JobType.EVALUATE_COMPARISON: self._evaluate_comparison,
@@ -142,8 +144,7 @@ class Worker:
         await self.orchestrator.execute(uuid.UUID(job.payload["run_id"]))
 
     async def _evaluate_comparison(self, job: queue.ClaimedJob) -> None:
-        async with self.sessions() as session, session.begin():
-            await comparison_service.evaluate_placeholder(session, uuid.UUID(job.payload["comparison_id"]))
+        await evaluate_comparison(self.sessions, self.runtime, uuid.UUID(job.payload["comparison_id"]))
 
     # ------------------------------------------------------------------ reaper
 
@@ -182,7 +183,9 @@ class Worker:
                 comparison_id = run.comparison_id
             if comparison_id is not None:
                 async with self.sessions() as session, session.begin():
-                    await comparison_service.start_evaluation_if_ready(session, comparison_id)
+                    await comparison_service.advance(
+                        session, comparison_id, max_attempts=self.settings.job_max_attempts
+                    )
 
     # ------------------------------------------------------------------ loops
 

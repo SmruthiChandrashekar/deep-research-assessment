@@ -39,7 +39,16 @@ def test_primary_then_fallback_order():
 def test_open_breaker_skips_provider():
     decision = RoutingPolicy(make_routes()).resolve(ModelRole.PLANNER, unavailable_providers={"groq"})
     assert [t.provider for t in decision.targets] == ["openrouter"]
-    assert decision.skipped_providers == ("groq",)
+    assert decision.skipped_providers == ("groq:large",)
+
+
+def test_an_open_breaker_for_one_model_skips_only_that_model():
+    routes = make_routes()
+    planner = routes[ModelRole.PLANNER]
+    blocked = planner.targets[0].key
+    decision = RoutingPolicy(routes).resolve(ModelRole.PLANNER, unavailable_providers={blocked})
+    assert planner.targets[0] not in decision.targets
+    assert decision.skipped_providers == (blocked,)
 
 
 def test_no_available_provider_raises():

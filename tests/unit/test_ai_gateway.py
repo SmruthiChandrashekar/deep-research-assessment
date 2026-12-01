@@ -70,14 +70,14 @@ def test_transient_failures_retry_then_fall_back_and_feed_the_breaker():
     assert [c.model for c in calls] == ["model-a", "model-a", "model-b"]  # 2 attempts, then fallback
     assert all(c.error and "TransientProviderError" in c.error for c in calls[:2])
     assert calls[2].handle.attributes["router.fallback_used"] is True
-    assert gateway.breakers.get("fake-a").state is BreakerState.OPEN  # threshold 2
+    assert gateway.breakers.get("fake-a:model-a").state is BreakerState.OPEN  # threshold 2
 
 
 def test_open_breaker_skips_the_provider_entirely():
     models = {"model-a": FakeChatModel(model_name="model-a"), "model-b": FakeChatModel(model_name="model-b")}
     gateway, llm, recorder, _ = make_gateway(models)
     for _ in range(2):
-        gateway.breakers.get("fake-a").record_failure()
+        gateway.breakers.get("fake-a:model-a").record_failure()
     run(llm.chat(ModelRole.PLANNER, "question"))
     assert [c.model for c in recorder.named("llm.chat")] == ["model-b"]
 
@@ -105,7 +105,7 @@ def test_client_errors_fail_fast_without_retry_or_fallback():
     with pytest.raises(BadRequest):
         run(llm.chat(ModelRole.PLANNER, "question"))
     assert [c.model for c in recorder.named("llm.chat")] == ["model-a"]
-    assert gateway.breakers.get("fake-a").consecutive_failures == 0
+    assert gateway.breakers.get("fake-a:model-a").consecutive_failures == 0
 
 
 def test_structured_output_is_validated_and_repaired_once():
@@ -183,7 +183,13 @@ def test_keyed_providers_become_fallbacks_and_judge_differs_from_writers():
         )
     )
     # Gemini has a key but is the judge's family, so it is never a writer fallback.
-    assert [t.provider for t in policy.resolve(ModelRole.PLANNER).targets] == ["groq", "openrouter"]
+    # Groq's other model comes before other providers (its quota is separate).
+    planner = policy.resolve(ModelRole.PLANNER).targets
+    assert [(t.provider, t.tier.value) for t in planner] == [
+        ("groq", "strong"),
+        ("groq", "fast"),
+        ("openrouter", "strong"),
+    ]
     judge = policy.resolve(ModelRole.JUDGE).targets
     assert judge[0].provider == "gemini"
     assert all(t.family != "llama" for t in judge)
@@ -193,7 +199,9 @@ def test_providers_without_keys_are_not_used_as_fallbacks():
     policy = policy_from_settings(
         settings(llm_provider="groq", judge_provider="gemini", groq_api_key="g", gemini_api_key="m")
     )
-    assert [t.provider for t in policy.resolve(ModelRole.PLANNER).targets] == ["groq"]
+    assert [t.provider for t in policy.resolve(ModelRole.PLANNER).targets] == ["groq", "groq"]
+    worker = policy.resolve(ModelRole.WORKER).targets
+    assert [t.tier.value for t in worker] == ["fast", "strong"]  # 20b, then 120b
 
 
 def test_same_family_for_judge_and_writers_is_refused_at_startup():
@@ -238,7 +246,7 @@ def test_a_provider_that_cannot_serve_the_model_is_skipped_for_the_next_one():
     gateway, llm, recorder, _ = make_gateway(models)
     run(llm.chat(ModelRole.PLANNER, "question"))
     assert [c.model for c in recorder.named("llm.chat")] == ["model-a", "model-b"]  # no retries on a 404
-    assert gateway.breakers.get("fake-a").consecutive_failures == 1
+    assert gateway.breakers.get("fake-a:model-a").consecutive_failures == 1
 
 
 def test_forced_tool_refusals_are_retried():
@@ -325,3 +333,46 @@ def test_token_estimate_counts_what_is_sent_not_message_metadata():
     assert plain == 100
     assert with_reply - plain < 50  # the tool call counts; reasoning and metadata do not
     assert estimate_tokens("x" * 400, output_allowance=0) == 100
+
+
+def test_a_daily_quota_is_not_retried_and_moves_to_the_next_model():
+    from app.llm.errors import is_provider_unusable, is_retryable
+
+    class RateLimitError(Exception):
+        status_code = 429
+
+    daily = RateLimitError(
+        "Error code: 429 - Rate limit reached for model `openai/gpt-oss-20b` on tokens per day (TPD): "
+        "Limit 200000, Used 199466"
+    )
+    per_minute = RateLimitError("Error code: 429 - Rate limit reached on tokens per minute (TPM)")
+    assert not is_retryable(daily)
+    assert is_provider_unusable(daily)
+    assert is_retryable(per_minute)
+    assert not is_provider_unusable(per_minute)
+
+    class OutOfQuota(FakeChatModel):
+        def _generate(self, *args, **kwargs):
+            raise RateLimitError(str(daily))
+
+    models = {"model-a": OutOfQuota(model_name="model-a"), "model-b": FakeChatModel(model_name="model-b")}
+    gateway, llm, recorder, _ = make_gateway(models)
+    run(llm.chat(ModelRole.PLANNER, "question"))
+    assert [c.model for c in recorder.named("llm.chat")] == ["model-a", "model-b"]  # no retries
+    # The breaker is per model, so the other model of the same provider stays usable.
+    assert gateway.breakers.get("fake-a:model-a").consecutive_failures == 1
+    assert gateway.breakers.get("fake-b:model-b").consecutive_failures == 0
+
+
+def test_economy_mode_cheapens_planning_but_never_drops_fallbacks():
+    policy = policy_from_settings(
+        settings(llm_provider="groq", judge_provider="gemini", groq_api_key="g", gemini_api_key="m")
+    )
+    for role in ModelRole:
+        if role is ModelRole.JUDGE:
+            continue
+        normal = policy.resolve(role).targets
+        low = policy.resolve(role, remaining_budget=0.05).targets
+        assert len(low) >= len(normal) >= 2, role  # 20b and 120b are always both reachable
+    assert policy.resolve(ModelRole.PLANNER, remaining_budget=0.05).targets[0].tier.value == "fast"
+    assert policy.resolve(ModelRole.SYNTHESIZER, remaining_budget=0.05).targets[0].tier.value == "strong"

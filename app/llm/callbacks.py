@@ -168,7 +168,7 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
         )
         if capture_content() and "text" in step.handle.output:
             step.handle.attributes["gen_ai.completion.preview"] = str(step.handle.output["text"])[:500]
-        self.breakers.get(provider).record_success()
+        self.breakers.get(f"{provider}:{step.handle.model}").record_success()
         self._observe_llm(provider, step.handle.model, role, "ok", started)
         metrics.LLM_TOKENS.labels(provider, role, "input").inc(tokens_in)
         metrics.LLM_TOKENS.labels(provider, role, "output").inc(tokens_out)
@@ -182,7 +182,7 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
         step, provider = entry
         role, _, started = self._calls.pop(run_id, ("unknown", "", time.perf_counter()))
         if is_retryable(error) or is_provider_unusable(error):
-            self.breakers.get(provider).record_failure()
+            self.breakers.get(f"{provider}:{step.handle.model}").record_failure()
         self._observe_llm(provider, step.handle.model, role, "error", started)
         await self.recorder.end(step, error=error)
 

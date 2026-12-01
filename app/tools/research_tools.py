@@ -150,7 +150,9 @@ class RunTools:
                 self.run_id,
                 url=ref.url,
                 title=page.title or ref.title,
-                content_excerpt=page.text[:2_000],
+                # The text the notes model reads, so the evaluator's grounding check
+                # sees the same evidence the agent did.
+                content_excerpt=page.text[: self.settings.notes_max_chars_per_source],
                 content_hash=page.content_hash,
             )
         if len(page.text) < MIN_TEXT_CHARS:

@@ -16,8 +16,8 @@
 | 6 AI gateway and tool layer | Done | LangChain gateway (routing, retry, fallback, breakers, budgets, recording), search/fetch/verified notes, MCP tools, offline fake model; 184 tests; `make smoke` exercises the chain |
 | 7 Agent architectures (LangGraph) | Done | Three real graphs (A cycle, B `Send` fan-out, C critic loop) with shared synthesizer and citation validation; 208 tests; all three verified on real Groq + Tavily with 0 invented citations |
 | 8 Observability and monitoring | Done | One trace per run across API and worker in Jaeger (OTLP/HTTP), GenAI span attributes, Prometheus `/metrics` on both processes, monitoring profile with alerts and a Grafana dashboard; 214 tests; verified with a real run |
-| 9 Evaluation and comparison | Next | |
-| 10 Hardening, docs, Postman, MCP server, submission | | |
+| 9 Evaluation and comparison | Done | Measured metrics + pairwise judge (both orders, blind, other family), stored per run with rationale and winner; sequential comparisons and per-model quota fallback found by real runs; 228 tests; one real comparison measured (critique 90.0 beat react 51.3, consistent in both orders); full 10-query benchmark pending quota |
+| 10 Hardening, docs, Postman, MCP server, submission | Next | |
 
 ---
 
@@ -434,7 +434,7 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 
 ---
 
-## Phase 9: Evaluation and comparison framework
+## Phase 9: Evaluation and comparison framework ✅
 
 **Goal:** A concrete, stored and reproducible way to judge which architecture did better (the 20% criterion). The judgment lives in the database, not in the README.
 
@@ -460,6 +460,19 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 **Deliverables:** `app/evaluation/`, the `evaluate_comparison` job, `GET /research/compare/{id}` with scores, `EVALUATION.md` with the benchmark table.
 **Exit criteria:** `/compare` produces stored evaluations with per-metric scores, rationale and a winner; the benchmark table is in the docs.
 **Interview talking point:** "I don't trust a single LLM judge, so I paired it with deterministic citation checks and swapped positions to cancel position bias."
+
+**What was built:**
+- **`app/evaluation/`:** `metrics.py` (citation validity and density, source coverage, seeded claim sampling, efficiency), `judge.py` (grounding check per run, pairwise judge per pair in both orders, blind A/B labels), `scoring.py` (judge component = ½ rubric + ½ win rate; overall = 100 × (0.6 judge + 0.4 quality); ranks, rationale, summary), `evaluator.py` (load → evaluate with no transaction open → store under a row lock; re-running replaces rows), `prompts.py` (`judge-v1`), strict schemas.
+- **Graceful degradation:** a failed grounding check leaves grounding out of quality; an unavailable judge falls back to measured metrics only, and the summary says so; failed runs score 0 and rank last.
+- **Sequential comparisons** (`COMPARISON_SEQUENTIAL=true`, default): found on the first real comparison, where all three architectures ran at once against one 8,000 TPM model and every run hit the 600 s deadline. Only the first run is queued; `comparisons.advance()` (called when any run ends, is cancelled, or is given up by the reaper) queues the next waiting run, or the evaluation when all have ended. One at a time, each architecture gets the same rate budget, so latencies are comparable.
+- **Per-model quotas:** the second real comparison lost two of three runs to Groq's *daily* token cap on one model while the other model still had quota. Daily-quota 429s are now "unusable" (no retries, move on), circuit breakers are per `provider:model`, and each tier's chain tries the same provider's other model before other providers.
+- **Economy mode kept its fallbacks:** the third real comparison lost plan_parallel after 38 of 40 model calls: economy mode routed agent and notes calls to the fast model *only*, whose daily quota was gone. Economy routes now move planner and critic to the fast chain (fast first, strong as fallback) and never drop a fallback; the synthesizer stays strong.
+- **Traces:** the evaluation job continues the comparison's trace (`eval.grounding`, `eval.judge` spans with the judge's `llm.chat` calls); new metrics `eval_pairwise_judgments_total{agreement}` (position-bias rate) and `comparisons_evaluated_total{winner_architecture}`.
+- **API:** evaluations now include `architecture` and `judge_prompt_version`. Source excerpts store the text the notes model read (up to `NOTES_MAX_CHARS_PER_SOURCE`), so grounding checks the agent's actual evidence.
+- **`scripts/benchmark.py`:** ten queries (two per category), `--limit/--only/--append` for free-tier pacing, writes medians to `docs/EVALUATION.md` and raw data to `docs/benchmark_results.json`.
+- **Tests:** unit (claims, seeded sampling, metrics, quality, inconsistent verdicts as ties, ranking, judge-less fallback) and integration (consistent judge decides the winner with 6 judgments for 3 pairs; an always-"A" judge yields all ties; an unavailable judge still completes; runs go one at a time and a cancelled waiting run is skipped; the evaluation joins the comparison's trace). 228 tests.
+
+**Verified on real providers:** one comparison end to end (Groq gpt-oss writers, Gemini judge): critique 90.0 beat react 51.3, preferred in both orders (rubric 9.4 vs 7.7); grounding checks labelled 14 sampled claims; plan_parallel failed from the economy-route bug, since fixed. Findings in `docs/EVALUATION.md`. The full ten-query benchmark (`scripts/benchmark.py`) needs roughly 75,000 tokens per query, more than one day of Groq's free tier; run it over several days with `--only N --append`.
 
 ---
 

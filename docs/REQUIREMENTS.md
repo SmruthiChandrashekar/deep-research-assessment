@@ -30,8 +30,8 @@ The "§" column points to the section of the brief. "Phase" points to
 | R13 | Return the recorded planning / search / synthesis trace for a run | 4 | `/trace` returns the step tree, plan versions and a tracing UI link | 5, 8 | done |
 | R14 | 2–3 architectures that are structurally different, not prompt variants | 2, 5 | Each architecture has a different control-flow owner (see [ARCHITECTURES.md](ARCHITECTURES.md)) | 2, 7 | done |
 | R15 | The caller can choose the architecture per request | 5 | `architecture` field on submit; unknown value returns 422 | 5 | done |
-| R16 | A concrete comparison method whose judgment is stored | 5 | `evaluations` rows with per-metric scores, rationale, judge model and winner | 9 | todo |
-| R17 | Document design and cost / latency / quality tradeoffs per architecture | 5 | [ARCHITECTURES.md](ARCHITECTURES.md) holds measured numbers from the benchmark | 2, 7, 9 | in progress (design written; measured numbers in Phase 9) |
+| R16 | A concrete comparison method whose judgment is stored | 5 | `evaluations` rows with per-metric scores, rationale, judge model and winner | 9 | done |
+| R17 | Document design and cost / latency / quality tradeoffs per architecture | 5 | [ARCHITECTURES.md](ARCHITECTURES.md) holds measured numbers from the benchmark | 2, 7, 9 | in progress (method and first measured comparison in EVALUATION.md; full ten-query benchmark pending free-tier quota) |
 | R18 | Planning, search and synthesis instrumented as traced spans (OpenTelemetry, Langfuse or Logfire) | 6 | One OpenTelemetry trace per run, visible in Jaeger | 8 | done |
 | R19 | A trace shows what was planned, which tools ran, what came back, and how the report was derived | 6 | Spans carry plan size, search queries, result counts, token usage and citation stats | 8 | done |
 | R20 | README explains how to view traces locally | 6 | README section with steps and a screenshot | 10 | in progress (README section done; screenshot in Phase 10) |
