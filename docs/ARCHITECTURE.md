@@ -382,33 +382,55 @@ Three signals, all correlated by `trace_id` and `run_id`
 
 ### 9.1 Traces (the graded artefact)
 
-OpenTelemetry SDK, exported over OTLP to Jaeger (`http://localhost:16686`). The
-API stores the W3C `traceparent` on the job row; the worker continues it, so a
-run is one trace across both processes. Inside the worker, LangGraph node
-executions become `agent.*` spans through the run recorder, and a LangChain
-callback handler turns every chat-model and tool call into `llm.chat` and `tool.*`
-spans with `gen_ai.*` attributes.
+OpenTelemetry SDK ([app/core/telemetry.py](../app/core/telemetry.py)), exported
+over OTLP/HTTP (port 4318) to Jaeger (`http://localhost:16686`); Arize Phoenix or
+Langfuse accept the same protocol, so switching is a change of
+`OTEL_EXPORTER_OTLP_ENDPOINT`. The API's server span (FastAPI instrumentation)
+injects its W3C `traceparent` into the job row; the worker opens a `job.*`
+consumer span from it, so a run is **one trace across both processes**. Inside the
+worker, every recorded step is also a span (the run recorder), the LangChain
+callback handler turns model and MCP tool calls into `llm.chat` and `tool.*`
+spans with `gen_ai.*` attributes, and httpx instrumentation adds a client span
+for every call to a model provider, search API or source page. Parallel `Send`
+branches nest under their own worker span (the recorder's parent lives in a
+`ContextVar`, which each branch's task copies); a test asserts this.
 
 ```text
-POST /research/query                      (api)
-└─ research.run                            (worker)  run_id, architecture
-   ├─ guardrail.input                      events per guardrail result
-   ├─ agent.plan                           plan.version, plan.subquestion_count
-   ├─ agent.worker[i]                      (B) subquestion
-   │  ├─ tool.web_search                   search.provider, search.query, result.count
-   │  ├─ tool.fetch                        url.domain, content.chars
-   │  ├─ tool.mcp.call                     mcp.server, mcp.tool, result.is_error
-   │  └─ llm.chat                          gen_ai.request.model, router.role,
-   │                                       router.fallback_used, gen_ai.usage.*
-   ├─ agent.critique                       (C) critique.score, critique.round
-   ├─ agent.synthesize                     sections.count
-   └─ guardrail.output                     citations.valid, citations.removed
+POST /research/query                      (api, SERVER)
+└─ job.run_research                        (worker, CONSUMER) job.id, attempt, queue wait,
+   │                                        research.status, research.error_code
+   ├─ research.run                          run_id, architecture
+   │  ├─ agent.plan                         research.output.* (sub-question count, …)
+   │  ├─ agent.worker[i]                    (B) one per Send branch
+   │  │  ├─ tool.web_search                 search.provider, search.query, result.count
+   │  │  │  └─ POST api.tavily.com          (httpx client span)
+   │  │  ├─ tool.fetch                      url.domain, content.chars (403s show red)
+   │  │  └─ llm.chat                        gen_ai.request.model, gen_ai.usage.*,
+   │  │     └─ POST api.groq.com            router.role, router.fallback_used
+   │  ├─ guardrail.finish_without_evidence  (A) research.output.action = refuse
+   │  ├─ agent.critique_decision            (C) score, stop_reason
+   │  └─ agent.synthesize                   sections
+   └─ guardrail.output                      citations_valid, citations_removed
 ```
+
+Step inputs and outputs become `research.input.*` / `research.output.*`
+attributes: numbers, booleans and label-like strings (`action`, `stop_reason`)
+always; free text (queries, prompts, answers) only with `TRACE_CAPTURE_CONTENT=true`,
+which also adds `gen_ai.prompt.preview` and `gen_ai.completion.preview`. Waits for
+the tokens-per-minute limiter are `token_limiter.wait` events on the calling step,
+which explains a gap before a model call. Failed steps record the exception and
+an error status. `/research/{id}/trace` returns the `trace_id` and a Jaeger deep link.
 
 ### 9.2 Metrics
 
-OpenTelemetry metrics, exposed in Prometheus format at `/metrics` on both
-processes. An optional `monitoring` compose profile adds Prometheus and Grafana.
+Prometheus metrics ([app/core/metrics.py](../app/core/metrics.py)) at `/metrics`
+on the API and on the worker (`WORKER_METRICS_PORT`, 9464). Metrics use
+`prometheus_client` directly rather than the OpenTelemetry metrics SDK, whose
+Prometheus exporter is still pre-release; traces stay on OpenTelemetry. Queue depth
+is read from the database at scrape time. Labels are low-cardinality: routes are
+templates, never a run id or URL. The `monitoring` compose profile adds Prometheus
+(scraping both, with the alert rules below) and Grafana with a provisioned
+dashboard ([monitoring/](../monitoring/)).
 
 | Metric | Type | Labels | Answers |
 |--------|------|--------|---------|
@@ -421,12 +443,13 @@ processes. An optional `monitoring` compose profile adds Prometheus and Grafana.
 | `llm_request_duration_seconds` | histogram | provider, role | Which provider is slow? |
 | `llm_tokens_total` | counter | provider, role, direction | Where do tokens go? |
 | `llm_cost_usd_total` | counter | provider, architecture | What does each architecture cost? |
-| `llm_fallbacks_total` | counter | role, from_provider, to_provider | How often do we fall back? |
+| `llm_fallbacks_total` | counter | role, provider (the one that served) | How often do we fall back? |
+| `llm_rate_limit_wait_seconds` | histogram | provider, model | How much do free-tier token limits slow us? |
 | `circuit_breaker_state` | gauge | provider | Is a provider currently skipped? |
 | `guardrail_actions_total` | counter | guardrail, stage, action | What is being blocked or flagged? |
-| `search_requests_total` | counter | provider, outcome | Is search healthy? |
+| `search_requests_total` | counter | provider, outcome (ok, error, cache_hit, circuit_open) | Is search healthy? |
 | `mcp_tool_calls_total` | counter | server, tool, outcome | Are external MCP tools healthy? |
-| `mcp_server_requests_total` | counter | tool, outcome | Who uses the inbound MCP interface? |
+| `mcp_server_requests_total` | counter | tool, outcome | Who uses the inbound MCP interface? (Phase 10, with the server) |
 
 ### 9.3 Logs
 
@@ -445,10 +468,12 @@ JSON lines with `timestamp`, `level`, `message`, `request_id`, `trace_id`,
 | Queue wait | p95 under 30 s | `research_queue_wait_seconds` |
 | Run duration | p95 under the run deadline | `research_run_duration_seconds` |
 
-- Alert rules (shipped as `monitoring/alerts.yml` in the monitoring profile):
-  queue depth above 20 for 5 minutes; run failure rate above 10% over 15
-  minutes; any circuit breaker open for more than 2 minutes; fallback rate above
-  30% over 15 minutes; guardrail blocks above 5 in 5 minutes.
+- Alert rules ([monitoring/alerts.yml](../monitoring/alerts.yml), loaded by
+  Prometheus in the monitoring profile): queue depth above 20 for 5 minutes; run
+  failure rate above 10% over 15 minutes; any circuit breaker open for more than 2
+  minutes; fallback rate above 30% over 15 minutes; guardrail blocks above 5 in 5
+  minutes; submit p95 above the 200 ms SLO for 10 minutes. Alertmanager routing is
+  out of scope; alerts show in Prometheus.
 
 ## 10. Data model overview
 
@@ -524,9 +549,9 @@ X-Request-ID: 0f3a...
 | Service | Image / command | Ports | Profile |
 |---------|-----------------|-------|---------|
 | `db` | `postgres:16` | 5432 | default |
-| `jaeger` | `jaegertracing/all-in-one` | 16686 UI, 4317 OTLP | default |
-| `api` | `uvicorn app.main:app` | 8000 | default |
-| `worker` | `python -m app.worker.main` (scale with `--scale worker=N`) | — | default |
+| `jaeger` | `jaegertracing/all-in-one` | 16686 UI, 4318 OTLP/HTTP | default |
+| `api` | `uvicorn app.main:create_app --factory` | 8000 (API and `/metrics`) | default |
+| `worker` | `python -m app.worker.main` (scale with `--scale worker=N`) | 9464 (`/metrics`) | default |
 | `prometheus` | `prom/prometheus` scraping `/metrics` | 9090 | `monitoring` |
 | `grafana` | `grafana/grafana` with a provisioned dashboard | 3000 | `monitoring` |
 

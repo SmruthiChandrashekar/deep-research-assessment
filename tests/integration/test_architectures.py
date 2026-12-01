@@ -41,6 +41,7 @@ async def test_react_loops_agent_and_tools_and_blocks_repeated_searches(client, 
     assert [s["name"] for s in steps if s["name"].startswith("guardrail.")] == [
         "guardrail.repeat_action",
         "guardrail.finish_without_evidence",
+        "guardrail.output",
     ]
     assert [p["reason"] for p in trace["plans"]] == ["implicit plan: the agent's first action"]
     # Each decision is a model call recorded under the agent node, on the worker role's fast model.
@@ -52,7 +53,8 @@ async def test_react_loops_agent_and_tools_and_blocks_repeated_searches(client, 
 async def test_plan_parallel_fans_out_then_adds_one_gap_round(client, worker):
     status, trace, _ = await run(client, worker, "plan_parallel")
     assert status["status"] == "done"
-    [root] = trace["steps"]
+    root, output_check = trace["steps"]  # the output guardrail runs after the graph
+    assert output_check["name"] == "guardrail.output"
     workers = [c for c in root["children"] if c["name"].startswith("agent.worker")]
     assert len(workers) == 3  # 2 planned + 1 from the coverage gap
     assert [p["reason"] for p in trace["plans"]] == [

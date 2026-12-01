@@ -23,7 +23,7 @@ def get_app_settings(request: Request) -> Settings:
 
 def current_trace() -> tuple[str | None, str | None]:
     """W3C ``traceparent`` to hand to the worker, and the trace id to store on the
-    run. Both are None until tracing is configured (Phase 8)."""
+    run. Both are None when tracing is off (``OTEL_ENABLED=false``)."""
     span_context = trace.get_current_span().get_span_context()
     if not span_context.is_valid:
         return None, None

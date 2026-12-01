@@ -21,9 +21,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import time
 import uuid
 from typing import Any
 
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -41,6 +44,7 @@ from app.agents.base import (
 from app.agents.citations import validate_citations
 from app.agents.recorder import RunRecorder
 from app.agents.registry import UnknownArchitecture, get_architecture
+from app.core import metrics
 from app.core.context import run_id_var
 from app.db import repositories as repo
 from app.db.models import ResearchQuery
@@ -86,11 +90,16 @@ class RunOrchestrator:
             if started is None:
                 return await self._current_status(run_id)
             architecture_name, query_text, budget, attempt, comparison_id = started
+            span = trace.get_current_span()
+            span.set_attribute("research.run_id", str(run_id))
+            span.set_attribute("research.architecture", architecture_name)
+            t0 = time.perf_counter()
             try:
                 status = await self._research(run_id, architecture_name, query_text, budget, attempt)
             finally:
                 if comparison_id is not None:
                     await self._maybe_start_evaluation(comparison_id)
+            await self._observe_run(run_id, architecture_name, status, time.perf_counter() - t0)
             return status
         finally:
             run_id_var.reset(token)
@@ -213,17 +222,30 @@ class RunOrchestrator:
                 return
 
     async def _finish(self, run_id: uuid.UUID, report: ResearchReport, ctx: RunContext) -> RunStatus:
-        outcome = await output_guardrails().run(Stage.OUTPUT, report)
-        findings = list(outcome.findings)
-        if (blocking := outcome.blocking_result) is not None:
+        async with ctx.recorder.step(
+            StepType.NODE, "guardrail.output", {"sections": len(report.sections)}
+        ) as check:
+            outcome = await output_guardrails().run(Stage.OUTPUT, report)
+            findings = list(outcome.findings)
+            blocking = outcome.blocking_result
+            if blocking is None:
+                # citation_validity: drop [n] markers that point to sources this run never retrieved.
+                sources = ctx.tools.sources()
+                final, stats = validate_citations(ResearchReport.model_validate(outcome.value), sources)
+                check.output = {
+                    "action": "redact" if stats["invalid"] else "pass",
+                    "citations_valid": stats["valid"],
+                    "citations_removed": stats["invalid"],
+                    "uncited_paragraphs": stats["uncited_paragraphs"],
+                }
+            else:
+                check.output = {"action": "block", "guardrail": blocking.guardrail}
+        if blocking is not None:
             async with self.sessions() as session, session.begin():
                 await repo.guardrail_events.record(session, findings, run_id=run_id)
             return await self._fail(
                 run_id, FailureCode.GUARDRAIL_BLOCKED, f"{blocking.guardrail}: {blocking.reason}"
             )
-        # citation_validity: drop [n] markers that point to sources this run never retrieved.
-        sources = ctx.tools.sources()
-        final, stats = validate_citations(ResearchReport.model_validate(outcome.value), sources)
         if stats["invalid"]:
             findings.append(
                 GuardrailResult(
@@ -286,6 +308,23 @@ class RunOrchestrator:
                 current["phase"] = phase
 
         return set_phase
+
+    async def _observe_run(
+        self, run_id: uuid.UUID, architecture: str, status: RunStatus, seconds: float
+    ) -> None:
+        """Count the finished run and put its outcome on the job span."""
+        error_code = ""
+        if status is RunStatus.FAILED:
+            async with self.sessions() as session:
+                run = await repo.runs.get_or_raise(session, run_id)
+                error_code = str((run.error or {}).get("code", ""))
+        metrics.RUNS.labels(architecture, status.value, error_code).inc()
+        metrics.RUN_DURATION.labels(architecture).observe(seconds)
+        span = trace.get_current_span()
+        span.set_attribute("research.status", status.value)
+        if error_code:
+            span.set_attribute("research.error_code", error_code)
+            span.set_status(Status(StatusCode.ERROR, error_code))
 
     async def _current_status(self, run_id: uuid.UUID) -> RunStatus:
         async with self.sessions() as session:

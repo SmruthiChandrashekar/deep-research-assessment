@@ -12,10 +12,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import health, research
+from app.api import health, metrics, research
 from app.api.errors import install_error_handlers
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
+from app.core.telemetry import API_SERVICE, instrument_api, setup_telemetry
 from app.db.session import create_engine, create_sessionmaker
 from app.gateway import install_gateway
 
@@ -36,6 +37,7 @@ the background, then fetch a cited report and the full trace.
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    setup_telemetry(settings, API_SERVICE)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -62,5 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     install_gateway(app, settings)
     app.include_router(health.router)
+    app.include_router(metrics.router)
     app.include_router(research.router)
+    instrument_api(app)  # last, so the server span wraps the gateway middleware
     return app

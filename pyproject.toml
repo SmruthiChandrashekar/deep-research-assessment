@@ -22,6 +22,11 @@ dependencies = [
     "alembic>=1.13",
     "trafilatura>=1.12",
     "ddgs>=9.0",
+    "opentelemetry-sdk>=1.25",
+    "opentelemetry-exporter-otlp-proto-http>=1.25",
+    "opentelemetry-instrumentation-fastapi>=0.46b0",
+    "opentelemetry-instrumentation-httpx>=0.46b0",
+    "prometheus-client>=0.20",
 ]
 
 [dependency-groups]

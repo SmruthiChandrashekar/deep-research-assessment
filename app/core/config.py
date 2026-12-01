@@ -34,9 +34,11 @@ class Settings(BaseSettings):
     db_connect_timeout_seconds: float = Field(default=5.0, gt=0)
 
     # ----------------------------------------------------------------- observability
-    otel_exporter_otlp_endpoint: str = "http://localhost:4317"
+    otel_enabled: bool = True  # export spans over OTLP; off in tests
+    otel_exporter_otlp_endpoint: str = "http://localhost:4318"  # OTLP over HTTP (Jaeger, Phoenix, ...)
     jaeger_ui_url: str = "http://localhost:16686"
-    trace_capture_content: bool = False
+    trace_capture_content: bool = False  # prompt and answer previews on spans
+    worker_metrics_port: int = Field(default=9464, ge=0, le=65_535)  # 0 = no metrics server
 
     # ----------------------------------------------------------------- API gateway layer
     api_keys: list[SecretStr] = Field(default_factory=list)  # empty = auth off

@@ -36,6 +36,8 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core import metrics
+from app.core.telemetry import span_attributes
 from app.db.models import ResearchStep
 from app.db.repositories import plans as plans_repo
 from app.db.repositories import steps as steps_repo
@@ -196,8 +198,18 @@ class RunRecorder:
 
     async def end(self, open_step: OpenStep, *, error: BaseException | None = None) -> None:
         span = open_step.span
-        for key, value in open_step.handle.attributes.items():
+        attributes = {
+            **span_attributes("research.input", open_step.input),
+            **span_attributes("research.output", open_step.handle.output or {}),
+            **open_step.handle.attributes,
+        }
+        for key, value in attributes.items():
             span.set_attribute(key, value)
+        if open_step.step_type is StepType.GUARDRAIL:
+            action = str((open_step.handle.output or {}).get("action", "flag"))
+            metrics.GUARDRAIL_ACTIONS.labels(
+                open_step.name.removeprefix("guardrail."), "runtime", action
+            ).inc()
         status, message = StepStatus.OK, None
         if error is not None:
             status, message = StepStatus.ERROR, f"{type(error).__name__}: {error}"

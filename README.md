@@ -8,11 +8,12 @@ PostgreSQL and traced with OpenTelemetry.
 **Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) ·
 LangGraph · LangChain · OpenTelemetry · uv
 
-> **Status:** Phases 1–7 done. The API, gateway layer, guardrails, orchestrator,
+> **Status:** Phases 1–8 done. The API, gateway layer, guardrails, orchestrator,
 > queue worker, AI gateway (LangChain models with routing, retries, fallback and
 > circuit breakers), tools (search, safe fetch, verified evidence notes, MCP) and
-> the three LangGraph architectures all work and produce cited reports. Next:
-> exporting traces and metrics (Phase 8) and the LLM-judge comparison (Phase 9).
+> the three LangGraph architectures all work and produce cited reports; every run
+> is one OpenTelemetry trace in Jaeger, and both processes expose Prometheus
+> metrics. Next: the LLM-judge comparison (Phase 9).
 > Start with [docs/PHASES.md](docs/PHASES.md) and [docs/WORKFLOW.md](docs/WORKFLOW.md);
 > plan in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
@@ -55,7 +56,11 @@ keys. To use real providers, copy `.env.example` to `.env` and fill in the keys.
 | http://localhost:8000/docs | OpenAPI docs |
 | http://localhost:8000/health | Liveness (process is up) |
 | http://localhost:8000/ready | Readiness (database answers), 503 otherwise |
-| http://localhost:16686 | Jaeger trace UI (traces arrive in Phase 8) |
+| http://localhost:16686 | Jaeger trace UI: one trace per run |
+| http://localhost:8000/metrics | API metrics (Prometheus format) |
+| http://localhost:9464/metrics | Worker metrics (runs, models, tokens, guardrails) |
+| http://localhost:9090 | Prometheus with alert rules (`--profile monitoring`) |
+| http://localhost:3000 | Grafana dashboard (`--profile monitoring`) |
 
 ### Running without Docker
 
@@ -94,6 +99,51 @@ curl -s -X POST localhost:8000/research/compare -H 'Content-Type: application/js
 
 Errors use `application/problem+json`; every response has `X-Request-ID`. Full
 interactive docs: http://localhost:8000/docs.
+
+## Viewing traces and metrics
+
+Every run is **one trace** across the API and the worker: the API's request span
+hands its trace context to the worker through the job row, and the worker
+continues it.
+
+1. Submit a run and wait for `done` (see above).
+2. `curl -s localhost:8000/research/<run_id>/trace` returns `trace_id` and
+   `jaeger_url`; open the link. Or open http://localhost:16686, pick service
+   `deep-research-worker`, and search by tag `research.run_id=<run_id>`.
+3. The tree reads top-down:
+
+```text
+POST /research/query                      api: the submit request
+└─ job.run_research                        worker: queue wait, attempt, final status
+   ├─ research.run                         the LangGraph run
+   │  ├─ agent.plan / agent.worker[i] / agent.decide / agent.critique …
+   │  │  ├─ tool.web_search                provider, query, result count
+   │  │  │  └─ POST                        the real HTTP call (Tavily, …)
+   │  │  ├─ tool.fetch                     domain, characters (failed pages in red)
+   │  │  └─ llm.chat                       model, role, tokens, fallback used
+   │  │     └─ POST                        the real HTTP call (Groq, Gemini, …)
+   │  └─ agent.synthesize
+   └─ guardrail.output                     citations kept and removed
+```
+
+Guardrail decisions (`guardrail.repeat_action`, `guardrail.finish_without_evidence`,
+`guardrail.quote_check`) are spans too, and a `token_limiter.wait` event marks
+time spent waiting for a free tier's tokens-per-minute budget. Prompts and
+answers stay out of spans unless `TRACE_CAPTURE_CONTENT=true`.
+
+**Metrics:** `curl localhost:8000/metrics` (API latency, queue depth) and
+`curl localhost:9464/metrics` (runs by architecture and status, model calls,
+latency, tokens and cost by role, fallbacks, breaker state, guardrail actions,
+searches, limiter waits). For dashboards and alerts:
+
+```bash
+docker compose --profile monitoring up -d   # Prometheus :9090, Grafana :3000
+```
+
+Grafana opens on the provisioned *Deep Research Platform* dashboard; alert rules
+(queue backlog, failure rate, open breaker, fallback rate, guardrail blocks,
+submit latency SLO) are under Prometheus → Alerts. Metric names and SLOs:
+[docs/ARCHITECTURE.md §9](docs/ARCHITECTURE.md#9-observability-and-monitoring).
 
 ## Database
 

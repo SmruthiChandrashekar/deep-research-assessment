@@ -1,0 +1,56 @@
+# Alert rules (docs/ARCHITECTURE.md §9.4). Thresholds suit a local deployment;
+# Alertmanager routing is out of scope, so alerts show in Prometheus (Alerts tab).
+groups:
+  - name: deep-research
+    rules:
+      - alert: QueueBacklog
+        expr: sum(research_queue_depth) > 20
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 20 jobs waiting for 5 minutes"
+          description: "Workers are not keeping up. Scale workers or check for a stuck provider."
+
+      - alert: RunFailureRateHigh
+        expr: |
+          sum(increase(research_runs_total{status="failed"}[15m]))
+            / clamp_min(sum(increase(research_runs_total[15m])), 1) > 0.10
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 10% of runs failed over 15 minutes"
+          description: "Break down by error_code in Grafana: provider_unavailable points to providers, deadline_exceeded to rate limits."
+
+      - alert: CircuitBreakerOpen
+        expr: max by (provider) (circuit_breaker_state) == 2
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Circuit breaker open for {{ $labels.provider }}"
+          description: "Calls to {{ $labels.provider }} are being skipped; the fallback chain is serving them."
+
+      - alert: FallbackRateHigh
+        expr: |
+          sum(increase(llm_fallbacks_total[15m]))
+            / clamp_min(sum(increase(llm_requests_total{outcome="ok"}[15m])), 1) > 0.30
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 30% of model calls served by a fallback provider"
+          description: "The primary provider is degraded or rate limited."
+
+      - alert: GuardrailBlocksSpike
+        expr: sum(increase(guardrail_actions_total{action="block"}[5m])) > 5
+        labels: { severity: info }
+        annotations:
+          summary: "More than 5 guardrail blocks in 5 minutes"
+          description: "Possible prompt-injection attempts or a misbehaving client."
+
+      - alert: SubmitLatencySLO
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_server_request_duration_seconds_bucket{route="/research/query"}[10m]))) > 0.2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Submit p95 latency above the 200 ms SLO"

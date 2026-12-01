@@ -159,7 +159,8 @@ async def test_model_calls_inside_a_run_are_recorded_under_the_graph(runtime, se
     )
     assert status.value == "done"
     trace = (await client.get(f"/research/{run_id}/trace")).json()
-    [root] = trace["steps"]
+    root, output_check = trace["steps"]  # the output guardrail runs after the graph
+    assert output_check["name"] == "guardrail.output"
     [llm] = root["children"]
     assert llm["name"] == "llm.chat"
     assert llm["model"] == "fake-writer"

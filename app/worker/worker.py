@@ -14,10 +14,11 @@ import socket
 import uuid
 from collections.abc import Awaitable, Callable
 
-from opentelemetry import context as otel_context
-from opentelemetry import propagate
+from opentelemetry import propagate, trace
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core import metrics
 from app.core.config import Settings
 from app.db import repositories as repo
 from app.domain.enums import JobStatus, JobType
@@ -28,6 +29,7 @@ from app.services import comparisons as comparison_service
 from app.worker import queue
 
 log = logging.getLogger("app.worker")
+tracer = trace.get_tracer("deep_research.worker")
 
 Handler = Callable[[queue.ClaimedJob], Awaitable[None]]
 
@@ -78,9 +80,29 @@ class Worker:
         return processed
 
     async def process(self, job: queue.ClaimedJob) -> None:
-        # Continue the trace the API started, so one run is one trace (Phase 8 exports it).
+        # Continue the trace the API started (its traceparent is on the job), so a
+        # run is one trace across both processes. Everything the job records nests
+        # under this consumer span.
         carrier = {"traceparent": job.traceparent} if job.traceparent else {}
-        token = otel_context.attach(propagate.extract(carrier))
+        metrics.QUEUE_WAIT.labels(job.type.value).observe(job.waited_seconds)
+        with tracer.start_as_current_span(
+            f"job.{job.type.value}",
+            context=propagate.extract(carrier),
+            kind=SpanKind.CONSUMER,
+            attributes={
+                "messaging.system": "postgresql",
+                "job.id": job.id,
+                "job.attempt": job.attempts,
+                "job.max_attempts": job.max_attempts,
+                "job.queue_wait_seconds": round(job.waited_seconds, 3),
+                **{f"job.{k}": str(v) for k, v in job.payload.items() if k.endswith("_id")},
+            },
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            await self._process(job, span)
+
+    async def _process(self, job: queue.ClaimedJob, span: trace.Span) -> None:
         beat = asyncio.create_task(self._heartbeat(job.id))
         try:
             log.info(
@@ -91,6 +113,8 @@ class Worker:
                 await queue.complete(session, job.id, self.worker_id)
             log.info("job done", extra={"job_id": job.id})
         except Exception as exc:
+            span.record_exception(exc)
+            span.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {exc}"[:500]))
             log.exception("job failed", extra={"job_id": job.id})
             async with self.sessions() as session, session.begin():
                 status = await queue.retry_or_fail(
@@ -104,7 +128,6 @@ class Worker:
                 await self._fail_run(job.payload, FailureCode.INTERNAL_ERROR, f"{type(exc).__name__}: {exc}")
         finally:
             beat.cancel()
-            otel_context.detach(token)
 
     async def _heartbeat(self, job_id: int) -> None:
         while True:

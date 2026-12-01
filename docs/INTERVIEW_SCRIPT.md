@@ -20,9 +20,15 @@ Say things in your own words; these are talking points, not lines to recite.
    docker compose ps
    ```
 
-   `api` healthy, `db` healthy, `worker` up, `migrate` exited (0).
-2. Open http://localhost:8000/docs, Postman with the collection imported, and
-   Docker Desktop on **Containers**.
+   `api` healthy, `db` healthy, `worker` up, `jaeger` up, `migrate` exited (0).
+   For the dashboard too:
+
+   ```powershell
+   docker compose --profile monitoring up -d
+   ```
+2. Open http://localhost:8000/docs, Postman with the collection imported,
+   Jaeger (http://localhost:16686), Grafana (http://localhost:3000), and Docker
+   Desktop on **Containers**.
 3. Run one research job in advance (Postman → Submit query → Poll status) so a
    finished run with a full trace is ready to show even if the network is slow.
 4. Have open in your editor: `docs/PHASES.md`, `app/agents/plan_parallel.py`,
@@ -59,9 +65,9 @@ the synthesizer, so differences in quality come from the architecture."
 section below).
 
 **5. Close (30 s).**
-"Phases 1 to 7 are built and tested, 208 tests including real Postgres and a real
-MCP server. Next are exporting the traces to Jaeger and the LLM-judge comparison,
-both already designed."
+"Phases 1 to 8 are built and tested, 214 tests including real Postgres and a real
+MCP server. Each run is one trace in Jaeger across both processes, with metrics,
+a dashboard and alerts. Next is the LLM-judge comparison, already designed."
 
 ---
 
@@ -105,7 +111,8 @@ Walk the request flow (diagram in `docs/WORKFLOW.md`):
    sources, `done`.
 
 Key point: "Every step is a database row and a span. The trace endpoint rebuilds
-the whole tree from SQL, including parallel workers."
+the whole tree from SQL, including parallel workers, and Jaeger shows the same
+run as one trace from the API request through the queue to every model call."
 
 ### 4. The three architectures (4 min) → `docs/ARCHITECTURES.md`, `app/agents/`
 
@@ -128,9 +135,11 @@ the whole tree from SQL, including parallel workers."
 | 3 | Postman → **Submit query** (plan_parallel) | 202 in milliseconds, `run_id`, `Location` header, `X-Request-ID` |
 | 4 | **Poll status** a few times | `queued → planning → running`, phase `researching → synthesizing`, progress counters |
 | 5 | **Get trace** | Root `research.run`, `agent.plan`, several `agent.worker[i]` that ran at the same time, each with its searches, fetches and model calls; plan versions |
+| 5b | Open the trace's `jaeger_url` in Jaeger | One trace, two services: the API request span, the `job.run_research` consumer span, overlapping worker spans, model calls down to the HTTP call to Groq |
 | 6 | **Get result** | Report sections with `[n]` citations; `citation_stats.invalid = 0`; cited sources; token usage |
 | 7 | **Error examples** | Unknown architecture 422, guardrail block 422 naming the guardrail, unknown run 404, all problem+json |
 | 8 | (optional) **Start comparison** | Three runs created, one per architecture |
+| 9 | (optional) Grafana → Deep Research Platform | Runs by architecture and status, run duration, model calls by provider, tokens and cost, fallbacks, breakers, guardrail actions |
 
 If a run is still going, show the pre-run one from "Before the call".
 
@@ -169,9 +178,10 @@ Each one: what happened, how it was found, what changed.
 - **In-process gateway vs Kong/Envoy:** one less service for the review; same
   duties, movable later.
 - **Per-process rate limits and breakers:** fine for one worker; Redis-backed at scale.
-- **Next:** Phase 8 exports the spans already recorded to Jaeger and adds metrics;
-  Phase 9 adds the stored, bias-controlled LLM judge and a benchmark; Phase 10
-  hardening and submission.
+- **Traces in OpenTelemetry, metrics in `prometheus_client`:** the OTel metrics
+  SDK's Prometheus exporter is still pre-release; traces stay standard OTLP.
+- **Next:** Phase 9 adds the stored, bias-controlled LLM judge and a benchmark;
+  Phase 10 hardening and submission.
 
 ### 8. Close (30 s)
 
@@ -185,8 +195,8 @@ deeper into any part."
 
 | | |
 |---|---|
-| Phases built | 1–7 of 10 |
-| Tests | 208 (unit + integration on Postgres, incl. a real MCP server) |
+| Phases built | 1–8 of 10 |
+| Tests | 214 (unit + integration on Postgres, incl. a real MCP server) |
 | Architecture decision records | 10 |
 | Database tables | 10 |
 | API endpoints | 8 research + health and readiness |
@@ -194,13 +204,15 @@ deeper into any part."
 | Gateway defaults | 16 KB bodies, 30 req/min, 5 submits/min per client |
 | Run budget defaults | 12 steps, 15 searches, 40 model calls, 200k tokens, 600 s |
 | Worker | heartbeat 10 s, reaper after 60 s, 3 attempts with 10/20/40 s backoff |
+| Observability | one trace per run (38 spans on a real ReAct run), metrics on :8000 and :9464, 6 alert rules, 19-panel dashboard |
 
 ---
 
 ## Be accurate about status
 
-- Spans are created and the trace context crosses the queue, but **exporting to
-  Jaeger is Phase 8**. Say "recorded and ready to export", not "visible in Jaeger".
+- Traces and metrics are live: a run is one Jaeger trace, and Prometheus and
+  Grafana run in the optional `monitoring` profile. Prompts and answers are kept
+  out of spans unless `TRACE_CAPTURE_CONTENT=true`.
 - `/compare` runs all three architectures, but **scoring is Phase 9**; today it
   closes with a placeholder summary.
 - All three architectures finished on real providers (Groq free tier, Tavily)
@@ -235,6 +247,13 @@ circuit breaker skips it for 30 s. If none is left, the run fails with
 Its heartbeat stops; after 60 s the reaper requeues the job and the run; another
 worker continues, step numbers continue, after the last attempt it fails with
 `worker_lost`.
+
+**How do you see what a run did?**
+Three views of the same facts. `/trace` rebuilds the step tree from SQL. Jaeger
+shows it as one OpenTelemetry trace: the API stores the `traceparent` on the job
+and the worker continues it as a consumer span. Prometheus metrics with a Grafana
+dashboard and alert rules cover health across runs (failure rate, queue backlog,
+open breakers, fallback rate, submit latency).
 
 **How do you control cost?**
 Per-run budgets (calls, tokens, searches, time), cheaper models for high-volume
@@ -271,6 +290,6 @@ the design decisions, reviewed the output, and verified it with tests and real
 runs. The stories above are things that review and testing caught.
 
 **What would you do with another week?**
-Finish trace export and metrics, the evaluation and benchmark, an end-to-end CI
+Finish the evaluation and benchmark, an end-to-end CI
 test, live progress over server-sent events, and checkpoint-based resume so a
 retried run continues from its last graph node.

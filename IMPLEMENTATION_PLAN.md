@@ -15,8 +15,8 @@
 | 5 API, gateway layer, orchestrator, worker | Done | All 8 endpoints, gateway middleware, guardrails, orchestrator, queue worker with reaper; placeholder LangGraph graphs run end to end; 145 tests; verified with curl in Docker |
 | 6 AI gateway and tool layer | Done | LangChain gateway (routing, retry, fallback, breakers, budgets, recording), search/fetch/verified notes, MCP tools, offline fake model; 184 tests; `make smoke` exercises the chain |
 | 7 Agent architectures (LangGraph) | Done | Three real graphs (A cycle, B `Send` fan-out, C critic loop) with shared synthesizer and citation validation; 208 tests; all three verified on real Groq + Tavily with 0 invented citations |
-| 8 Observability and monitoring | Next | Spans and cross-process trace context already recorded; exporter, metrics and dashboards to do |
-| 9 Evaluation and comparison | | |
+| 8 Observability and monitoring | Done | One trace per run across API and worker in Jaeger (OTLP/HTTP), GenAI span attributes, Prometheus `/metrics` on both processes, monitoring profile with alerts and a Grafana dashboard; 214 tests; verified with a real run |
+| 9 Evaluation and comparison | Next | |
 | 10 Hardening, docs, Postman, MCP server, submission | | |
 
 ---
@@ -87,7 +87,7 @@ Key design decisions (each has an ADR in `docs/adr/`):
 7. **API gateway layer** as in-process middleware (ADR 007): request IDs, optional API-key auth, per-client rate limiting, body-size limit, idempotency keys, one error format.
 8. **Layered guardrails** (ADR 006) at input, runtime and output, each returning allow / flag / redact / block.
 9. **Run orchestrator** that alone owns the run lifecycle and validated state transitions; architectures plug in as strategies.
-10. **Monitoring beyond traces**: OpenTelemetry metrics at `/metrics`, JSON logs correlated by `trace_id` and `run_id`, documented SLOs and alert rules.
+10. **Monitoring beyond traces**: Prometheus metrics at `/metrics`, JSON logs correlated by `trace_id` and `run_id`, documented SLOs and alert rules.
 11. **Model Context Protocol** (ADR 008) in both directions: an MCP-compatible tool registry (via `langchain-mcp-adapters`) and the platform exposed as an MCP server over the same services as REST.
 
 ### AI system design building blocks
@@ -387,7 +387,7 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 
 ---
 
-## Phase 8: Observability and monitoring
+## Phase 8: Observability and monitoring ✅
 
 **Goal:** Traces show planning, search and synthesis as connected spans, not just logs (the 15% criterion), plus metrics and SLOs.
 
@@ -419,6 +419,18 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 
 **Deliverables:** Instrumented code and a README section with screenshots: "Open http://localhost:16686 → service `deep-research-worker` → find the trace by `run_id`".
 **Exit criteria:** One run renders as one connected trace in Jaeger; `/research/{id}/trace` returns the `trace_id` and a deep link; `/metrics` exposes the catalogue.
+
+**What was built:**
+- **Tracing** (`app/core/telemetry.py`): one `TracerProvider` per process (`deep-research-api`, `deep-research-worker`), OTLP over HTTP to Jaeger (port 4318, no gRPC dependency), FastAPI server spans (probes, scrapes and per-message ASGI spans excluded) and httpx client spans for every provider, search and page call.
+- **One trace per run:** the API's server span is injected into `jobs.traceparent`; the worker opens a `job.<type>` consumer span from it (job id, attempt, queue wait, final status, error code; error status on failure), and `research.run` nests under it. `guardrail.output` (citations kept and removed) is a new step after the graph.
+- **Span content:** each step's numeric and label-like inputs and outputs become `research.input.*` / `research.output.*` attributes; free text only with `TRACE_CAPTURE_CONTENT=true`, which also adds `gen_ai.prompt.preview` / `gen_ai.completion.preview`. Model spans carry `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.*`, `router.role` and `router.fallback_used`. Tokens-per-minute waits are `token_limiter.wait` span events.
+- **Metrics** (`app/core/metrics.py`, `prometheus_client`): the §9.2 catalogue plus `llm_rate_limit_wait_seconds`, updated at the one place that knows each fact (callback handler, search service, recorder, guardrail repository, breaker hook, orchestrator, queue claim). API `/metrics` reads queue depth from the database at scrape time; the worker serves `/metrics` on `WORKER_METRICS_PORT` (9464). Breaker transitions are now logged too.
+- **Monitoring profile:** `docker compose --profile monitoring up -d` adds Prometheus (both targets, `monitoring/alerts.yml`: queue backlog, failure rate, open breaker, fallback rate, guardrail blocks, submit-latency SLO) and Grafana with a provisioned 19-panel dashboard.
+- **Not done, by choice:** SQLAlchemy auto-instrumentation (the worker's queue polling would produce a root trace every second; the recorder already records each step's DB work as part of its span); a second exporter for Langfuse or Phoenix (the same OTLP endpoint setting points at either).
+
+**Verified:**
+- Tests (in-memory span exporter): API span → `job.run_research` → `research.run` → nodes → model and tool spans share one trace; every `Send` branch's searches nest under its own `agent.worker` span; the stored `trace_id` and Jaeger link match; a failed run marks the job span as an error; `/metrics` exposes the catalogue with route templates, never run ids. 214 tests.
+- Docker with real Groq and Tavily: a ReAct run rendered in Jaeger as one trace (38 spans across both services, a single root), with the real HTTP calls under each model and search span, the 403 page in red, and `token_limiter.wait` events explaining the 40 s gaps. Prometheus scraped both targets (all six alert rules loaded) and Grafana provisioned the dashboard; worker metrics matched the run (8 model calls by role, 2 Tavily searches, 46 s of limiter waits).
 
 ---
 

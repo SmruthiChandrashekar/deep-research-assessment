@@ -13,8 +13,11 @@ import logging
 import signal
 import sys
 
+from prometheus_client import start_http_server
+
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
+from app.core.telemetry import WORKER_SERVICE, setup_telemetry, shutdown_telemetry
 from app.db.session import create_engine, create_sessionmaker, ping
 from app.llm.routing import RoutingPolicyError
 from app.runtime import ResearchRuntime
@@ -63,6 +66,9 @@ async def run(settings: Settings) -> int:
         log.error("invalid model routing configuration", extra={"reason": str(exc)})
         return 4
     await runtime.start()
+    if settings.worker_metrics_port:
+        start_http_server(settings.worker_metrics_port)
+        log.info("worker metrics served", extra={"port": settings.worker_metrics_port, "path": "/metrics"})
 
     stop = asyncio.Event()
     install_signal_handlers(stop)
@@ -78,10 +84,13 @@ async def run(settings: Settings) -> int:
 def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level, json_output=settings.log_json)
+    setup_telemetry(settings, WORKER_SERVICE)
     try:
         code = asyncio.run(run(settings))
     except KeyboardInterrupt:
         code = 0
+    finally:
+        shutdown_telemetry()  # flush the last spans before exiting
     sys.exit(code)
 
 

@@ -18,6 +18,7 @@ from typing import Protocol
 
 import httpx
 
+from app.core import metrics
 from app.core.config import Settings
 from app.llm.circuit_breaker import BreakerRegistry
 from app.llm.errors import is_retryable
@@ -118,12 +119,14 @@ class SearchService:
         hit = self._cache.get(key)
         if hit and self.clock() - hit[0] < self.cache_ttl:
             self._cache.move_to_end(key)
+            metrics.SEARCH_REQUESTS.labels(hit[1].provider, "cache_hit").inc()
             return SearchOutcome(hit[1].results, hit[1].provider, cached=True)
 
         errors: list[str] = []
         for provider in self.providers:
             breaker = self.breakers.get(f"search:{provider.name}")
             if not breaker.allow_request():
+                metrics.SEARCH_REQUESTS.labels(provider.name, "circuit_open").inc()
                 errors.append(f"{provider.name}: circuit open")
                 continue
             try:
@@ -136,9 +139,11 @@ class SearchService:
                 log.warning(
                     "search provider failed", extra={"provider": provider.name, "error": repr(exc)[:300]}
                 )
+                metrics.SEARCH_REQUESTS.labels(provider.name, "error").inc()
                 errors.append(f"{provider.name}: {type(exc).__name__}")
                 continue
             breaker.record_success()
+            metrics.SEARCH_REQUESTS.labels(provider.name, "ok").inc()
             outcome = SearchOutcome(results[:k], provider.name, cached=False)
             self._cache[key] = (self.clock(), outcome)
             if len(self._cache) > self.cache_size:

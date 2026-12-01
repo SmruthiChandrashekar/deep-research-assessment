@@ -27,7 +27,8 @@ _CLAIM = text(
             ORDER BY run_after, created_at
             FOR UPDATE SKIP LOCKED
             LIMIT 1)
- RETURNING id, type, payload, traceparent, attempts, max_attempts
+ RETURNING id, type, payload, traceparent, attempts, max_attempts,
+           EXTRACT(EPOCH FROM (now() - run_after))::float AS waited_seconds
     """
 )
 
@@ -75,6 +76,7 @@ class ClaimedJob:
     traceparent: str | None
     attempts: int
     max_attempts: int
+    waited_seconds: float = 0.0  # since the job became ready to run
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,7 @@ async def claim(session: AsyncSession, worker_id: str) -> ClaimedJob | None:
         traceparent=row.traceparent,
         attempts=row.attempts,
         max_attempts=row.max_attempts,
+        waited_seconds=max(float(row.waited_seconds or 0.0), 0.0),
     )
 
 

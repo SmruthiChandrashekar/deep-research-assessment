@@ -2,10 +2,14 @@
 #   docker compose up -d --build
 # Without a .env file the worker uses the offline fake providers, so the stack
 # runs with no API keys. Copy .env.example to .env to use real providers.
+#
+# Monitoring (Prometheus with alert rules, Grafana with a provisioned dashboard):
+#   docker compose --profile monitoring up -d
+#   Prometheus http://localhost:9090   Grafana http://localhost:3000 (anonymous viewer)
 
 x-app-env: &app-env
   DATABASE_URL: postgresql+asyncpg://research:research@db:5432/research
-  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OTLP over HTTP
   LLM_PROVIDER: ${LLM_PROVIDER:-fake}
   JUDGE_PROVIDER: ${JUDGE_PROVIDER:-fake}
   SEARCH_PROVIDER: ${SEARCH_PROVIDER:-fake}
@@ -32,7 +36,7 @@ services:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
       - "16686:16686"   # trace UI
-      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP over HTTP (the app's exporter)
 
   # One-shot: applies migrations, then exits. api and worker start only after it succeeds.
   migrate:
@@ -72,8 +76,34 @@ services:
       - path: .env
         required: false
     environment: *app-env
+    ports: ["9464:9464"]        # worker metrics at /metrics
     depends_on:
       migrate: { condition: service_completed_successfully }
+
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v2.53.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["9090:9090"]
+    depends_on: [api, worker]
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:11.1.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/deep-research.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
 
 volumes:
   pgdata:

@@ -17,6 +17,7 @@ bound to that run's budget and recorder.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from typing import Any, TypeVar, cast
 
@@ -27,19 +28,29 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.prompt_values import PromptValue
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langchain_core.tools import BaseTool
+from opentelemetry import trace
 from pydantic import BaseModel, ValidationError
 
 from app.agents.base import BudgetTracker
+from app.core import metrics
 from app.core.config import Settings
 from app.llm.callbacks import RecordingCallbackHandler, StepLifecycle
-from app.llm.circuit_breaker import BreakerRegistry
+from app.llm.circuit_breaker import BreakerRegistry, BreakerState
 from app.llm.errors import ProviderUnavailable, is_provider_unusable, is_retryable
 from app.llm.models import ModelFactory, policy_from_settings
 from app.llm.routing import ModelRole, ModelTarget, NoRouteAvailable, RoutingDecision, RoutingPolicy
 from app.llm.token_limiter import TokenRateLimiter, estimate_tokens
 
 T = TypeVar("T", bound=BaseModel)
+log = logging.getLogger(__name__)
 Tools = Sequence[dict[str, Any] | type | Callable[..., Any] | BaseTool]
+
+
+def breaker_changed(name: str, old: BreakerState, new: BreakerState) -> None:
+    """Log every breaker transition and publish it as the ``circuit_breaker_state`` gauge."""
+    level = logging.WARNING if new is BreakerState.OPEN else logging.INFO
+    log.log(level, "circuit breaker changed", extra={"provider": name, "from": old.value, "to": new.value})
+    metrics.breaker_changed(name, old, new)
 
 
 class AIGateway:
@@ -58,7 +69,9 @@ class AIGateway:
         self.policy = policy or policy_from_settings(settings)
         self.factory = factory or ModelFactory(settings)
         self.breakers = breakers or BreakerRegistry(
-            failure_threshold=settings.breaker_failure_threshold, reset_timeout=settings.breaker_reset_seconds
+            failure_threshold=settings.breaker_failure_threshold,
+            reset_timeout=settings.breaker_reset_seconds,
+            on_state_change=breaker_changed,
         )
         tpm = {
             "groq": settings.groq_tokens_per_minute,
@@ -82,8 +95,12 @@ class AIGateway:
             self._token_limiters[key] = TokenRateLimiter(limit)
         return self._token_limiters[key]
 
-    def for_run(self, tracker: BudgetTracker, recorder: StepLifecycle) -> RunModelGateway:
-        handler = RecordingCallbackHandler(recorder, tracker, self.breakers, self.settings.model_prices)
+    def for_run(
+        self, tracker: BudgetTracker, recorder: StepLifecycle, *, architecture: str = ""
+    ) -> RunModelGateway:
+        handler = RecordingCallbackHandler(
+            recorder, tracker, self.breakers, self.settings.model_prices, architecture=architecture
+        )
         return RunModelGateway(self, tracker, [handler])
 
 
@@ -113,7 +130,14 @@ def _unavailable_on_failure(
 
     async def acall(value: Any, config: RunnableConfig) -> Any:
         if tokens is not None:
-            await tokens.acquire(estimate_tokens(value))
+            waited = await tokens.acquire(estimate_tokens(value))
+            metrics.LLM_RATE_LIMIT_WAIT.labels(target.provider, target.model).observe(waited)
+            if waited > 0:
+                # Shows up on the calling step's span, explaining a gap before the model call.
+                trace.get_current_span().add_event(
+                    "token_limiter.wait",
+                    {"seconds": round(waited, 2), "provider": target.provider, "model": target.model},
+                )
         try:
             return await inner.ainvoke(value, config)
         except Exception as exc:

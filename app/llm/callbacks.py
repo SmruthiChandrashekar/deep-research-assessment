@@ -1,5 +1,7 @@
 """LangChain callback handler: every model and tool call becomes a recorded step
-and a span, updates the run's usage, and feeds the provider's circuit breaker.
+and a span, updates the run's usage and the Prometheus metrics, and feeds the
+provider's circuit breaker. Model spans carry OpenTelemetry GenAI attributes
+(``gen_ai.*``); prompt and answer previews only with ``TRACE_CAPTURE_CONTENT``.
 
 It also enforces the budget: ``on_chat_model_start`` raises ``BudgetExceeded``
 before a call that would go over it (``raise_error = True`` lets it propagate).
@@ -7,6 +9,7 @@ before a call that would go over it (``raise_error = True`` lets it propagate).
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -17,6 +20,8 @@ from langchain_core.outputs import ChatGeneration, LLMResult
 
 from app.agents.base import BudgetTracker
 from app.agents.recorder import OpenStep
+from app.core import metrics
+from app.core.telemetry import capture_content
 from app.domain.enums import StepType
 from app.llm.circuit_breaker import BreakerRegistry
 from app.llm.errors import is_provider_unusable, is_retryable
@@ -73,6 +78,11 @@ def _summary(response: LLMResult) -> dict[str, Any]:
     return out
 
 
+def _preview(messages: list[list[BaseMessage]]) -> str:
+    last = messages[-1][-1] if messages and messages[-1] else None
+    return str(last.content)[:500] if last is not None else ""
+
+
 class RecordingCallbackHandler(AsyncCallbackHandler):
     raise_error = True  # BudgetExceeded from on_chat_model_start must stop the call
     run_inline = True  # run in the caller's context, so steps get the right parent
@@ -83,12 +93,17 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
         tracker: BudgetTracker,
         breakers: BreakerRegistry,
         prices: dict[str, dict[str, float]] | None = None,
+        *,
+        architecture: str = "",
     ) -> None:
         self.recorder = recorder
         self.tracker = tracker
         self.breakers = breakers
         self.prices = prices or {}
+        self.architecture = architecture
         self._open: dict[uuid.UUID, tuple[OpenStep, str]] = {}
+        # LangChain run id -> (role or tool name, MCP server, start time), for metrics.
+        self._calls: dict[uuid.UUID, tuple[str, str, float]] = {}
 
     # ------------------------------------------------------------------ models
 
@@ -118,22 +133,31 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
             },
             model=model,
         )
+        role = str(md.get("role"))
+        fallback_used = int(md.get("fallback_index", 0)) > 0
         step.handle.attributes.update(
             {
+                "gen_ai.operation.name": "chat",
                 "gen_ai.system": provider,
                 "gen_ai.request.model": str(model),
-                "router.role": str(md.get("role")),
+                "router.role": role,
                 "router.economy": bool(md.get("economy", False)),
-                "router.fallback_used": int(md.get("fallback_index", 0)) > 0,
+                "router.fallback_used": fallback_used,
             }
         )
+        if capture_content():
+            step.handle.attributes["gen_ai.prompt.preview"] = _preview(messages)
+        if fallback_used:
+            metrics.LLM_FALLBACKS.labels(role, provider).inc()
         self._open[run_id] = (step, provider)
+        self._calls[run_id] = (role, "", time.perf_counter())
 
     async def on_llm_end(self, response: LLMResult, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         entry = self._open.pop(run_id, None)
         if entry is None:
             return
         step, provider = entry
+        role, _, started = self._calls.pop(run_id, ("unknown", "", time.perf_counter()))
         tokens_in, tokens_out = token_usage(response)
         cost = estimate_cost(self.prices, step.handle.model, tokens_in, tokens_out)
         self.tracker.record_llm_call(tokens_in, tokens_out, cost)
@@ -142,7 +166,13 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
         step.handle.attributes.update(
             {"gen_ai.usage.input_tokens": tokens_in, "gen_ai.usage.output_tokens": tokens_out}
         )
+        if capture_content() and "text" in step.handle.output:
+            step.handle.attributes["gen_ai.completion.preview"] = str(step.handle.output["text"])[:500]
         self.breakers.get(provider).record_success()
+        self._observe_llm(provider, step.handle.model, role, "ok", started)
+        metrics.LLM_TOKENS.labels(provider, role, "input").inc(tokens_in)
+        metrics.LLM_TOKENS.labels(provider, role, "output").inc(tokens_out)
+        metrics.LLM_COST.labels(provider, self.architecture or "none").inc(cost)
         await self.recorder.end(step)
 
     async def on_llm_error(self, error: BaseException, *, run_id: uuid.UUID, **kwargs: Any) -> None:
@@ -150,9 +180,16 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
         if entry is None:
             return
         step, provider = entry
+        role, _, started = self._calls.pop(run_id, ("unknown", "", time.perf_counter()))
         if is_retryable(error) or is_provider_unusable(error):
             self.breakers.get(provider).record_failure()
+        self._observe_llm(provider, step.handle.model, role, "error", started)
         await self.recorder.end(step, error=error)
+
+    @staticmethod
+    def _observe_llm(provider: str, model: str | None, role: str, outcome: str, started: float) -> None:
+        metrics.LLM_REQUESTS.labels(provider, str(model), role, outcome).inc()
+        metrics.LLM_DURATION.labels(provider, role).observe(time.perf_counter() - started)
 
     # ------------------------------------------------------------------ tools run through LangChain (MCP)
 
@@ -168,10 +205,11 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
     ) -> None:
         name = str(serialized.get("name", "tool"))
         step = await self.recorder.begin(StepType.TOOL_CALL, f"tool.{name}", inputs or {"input": input_str})
-        server = (metadata or {}).get("mcp_server")
+        server = str((metadata or {}).get("mcp_server") or "")
         if server:
-            step.handle.attributes.update({"mcp.server": str(server), "mcp.tool": name})
+            step.handle.attributes.update({"mcp.server": server, "mcp.tool": name})
         self._open[run_id] = (step, f"tool:{name}")
+        self._calls[run_id] = (name, server, time.perf_counter())
 
     async def on_tool_end(self, output: Any, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         entry = self._open.pop(run_id, None)
@@ -179,12 +217,19 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
             return
         step, _ = entry
         step.handle.output = {"output": str(getattr(output, "content", output))[:2_000]}
+        self._observe_tool(run_id, "ok")
         await self.recorder.end(step)
 
     async def on_tool_error(self, error: BaseException, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         entry = self._open.pop(run_id, None)
         if entry is not None:
+            self._observe_tool(run_id, "error")
             await self.recorder.end(entry[0], error=error)
+
+    def _observe_tool(self, run_id: uuid.UUID, outcome: str) -> None:
+        name, server, _ = self._calls.pop(run_id, ("", "", 0.0))
+        if server:
+            metrics.MCP_TOOL_CALLS.labels(server, name, outcome).inc()
 
 
 def handlers(*items: AsyncCallbackHandler) -> Sequence[AsyncCallbackHandler]:

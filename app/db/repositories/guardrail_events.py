@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import metrics
 from app.db.models import GuardrailEvent
 from app.guardrails.base import Action, GuardrailResult
 
@@ -33,6 +34,8 @@ async def record(
     ]
     session.add_all(events)
     await session.flush()
+    for event in events:
+        metrics.GUARDRAIL_ACTIONS.labels(event.guardrail, str(event.stage), str(event.action)).inc()
     return len(events)
 
 

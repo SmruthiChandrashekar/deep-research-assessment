@@ -12,7 +12,7 @@ rvai/
 │  ├─ gateway/           API gateway middleware (request ID, limits, auth)
 │  ├─ schemas/           request/response models
 │  ├─ services/          the layer routes call; owns transactions
-│  ├─ core/              settings, logging, context variables
+│  ├─ core/              settings, logging, context, tracing, metrics
 │  ├─ db/                SQLAlchemy models, session, repositories
 │  ├─ domain/            pure domain types (states, enums, report, URLs)
 │  ├─ guardrails/        input, runtime and output checks
@@ -25,6 +25,7 @@ rvai/
 ├─ tests/                unit/ (no database) and integration/ (Postgres)
 ├─ scripts/              seed, tool smoke test, Windows task runner
 ├─ postman/              Postman collection for every endpoint
+├─ monitoring/           Prometheus config, alert rules, Grafana dashboard
 ├─ docs/                 requirements, design, ADRs, guides
 └─ root files            Docker, compose, Make, pyproject, CI, config
 ```
@@ -48,7 +49,7 @@ Agents never import FastAPI; routes never call a model.
 | `.gitignore` | Keeps `.env`, virtualenvs and caches out of git |
 | `.dockerignore` | Keeps `.env`, `.git`, tests and docs out of the Docker build context |
 | `Dockerfile` | One image for API, worker and migrations: Python 3.12 slim, `uv sync --frozen`, non-root user |
-| `docker-compose.yml` | The local stack: `db` (Postgres, host port 5433), `migrate` (runs once), `api` (:8000), `worker`, `jaeger` (:16686). Defaults to fake providers when there is no `.env` |
+| `docker-compose.yml` | The local stack: `db` (Postgres, host port 5433), `migrate` (runs once), `api` (:8000), `worker` (metrics on :9464), `jaeger` (UI :16686, OTLP/HTTP :4318). `--profile monitoring` adds `prometheus` (:9090) and `grafana` (:3000). Defaults to fake providers when there is no `.env` |
 | `Makefile` | Task shortcuts: `up`, `down`, `logs`, `api`, `worker`, `migrate`, `migration`, `seed`, `smoke`, `lint`, `format`, `typecheck`, `test`, `test-integration`, `check` |
 | `alembic.ini` | Alembic configuration; the database URL comes from settings, never this file; ruff formats new migrations |
 | `.pre-commit-config.yaml` | Hooks before each commit: whitespace fixes, YAML/TOML checks, private-key detection, ruff, gitleaks |
@@ -61,7 +62,7 @@ Agents never import FastAPI; routes never call a model.
 | File | What it does |
 |------|--------------|
 | `app/__init__.py` | Marks the package |
-| `app/main.py` | `create_app(settings)`: builds the FastAPI app, opens the database engine in the lifespan, installs error handlers and gateway middleware, mounts the health and research routers. Run with `uvicorn app.main:create_app --factory` |
+| `app/main.py` | `create_app(settings)`: builds the FastAPI app, opens the database engine in the lifespan, sets up tracing (`setup_telemetry`), installs error handlers and gateway middleware, mounts the health, metrics and research routers, and instruments FastAPI last so the server span wraps everything. Run with `uvicorn app.main:create_app --factory` |
 | `app/runtime.py` | `ResearchRuntime`: what a worker process shares between runs (AI gateway, HTTP client, search service, fetcher, MCP providers). `build()` from settings, `start()` connects MCP servers, `for_run()` returns a run's own model gateway and tools |
 
 ---
@@ -72,19 +73,21 @@ Agents never import FastAPI; routes never call a model.
 |------|--------------|
 | `api/__init__.py` | Marks the package |
 | `api/health.py` | `GET /health` (process alive, never touches the database) and `GET /ready` (database answers `SELECT 1`, else 503) |
+| `api/metrics.py` | `GET /metrics`: the API's Prometheus metrics; queue depth per job type is read from the database at scrape time |
 | `api/research.py` | All research routes: submit, status, result, trace, cancel, architectures, compare, get comparison. Runs input guardrails, resolves the architecture, handles idempotency races, maps errors to problem responses |
 | `api/errors.py` | One error format for the whole API (RFC 7807 `application/problem+json`): `ProblemError`, and handlers for validation errors (422 with field list), HTTP errors and unexpected errors |
-| `api/deps.py` | FastAPI dependencies: a database session per request, the app settings, and `current_trace()` (traceparent and trace id handed to the worker) |
+| `api/deps.py` | FastAPI dependencies: a database session per request, the app settings, and `current_trace()` (traceparent and trace id handed to the worker; both empty when `OTEL_ENABLED=false`) |
 
 ## `app/gateway/`: API gateway middleware
 
 | File | What it does |
 |------|--------------|
-| `gateway/__init__.py` | `install_gateway()`: adds the four middleware in order; lists paths that skip auth and rate limits (`/health`, `/ready`, `/docs`…) |
+| `gateway/__init__.py` | `install_gateway()`: adds the middleware in order (request metrics → request ID → body limit → auth → rate limit); lists paths that skip auth and rate limits (`/health`, `/ready`, `/docs`…) |
 | `gateway/request_id.py` | Assigns or validates `X-Request-ID`, writes one access-log line per request, turns unhandled errors into a 500 problem that still carries the request ID |
 | `gateway/body_limit.py` | Rejects bodies over `MAX_BODY_BYTES` with 413, including chunked bodies (buffered and replayed, because FastAPI would turn a mid-read error into 400) |
 | `gateway/auth.py` | Optional API-key check (`X-API-Key`, constant-time comparison); off when `API_KEYS` is empty |
 | `gateway/rate_limit.py` | Token-bucket rate limiting per client (API key, else IP); a stricter bucket for submit routes; 429 with `Retry-After`; memory bounded by LRU |
+| `gateway/metrics.py` | `RequestMetricsMiddleware` (outermost, so rejected requests are measured too): `http_server_request_duration_seconds` labelled by route template, never the raw path |
 | `gateway/_asgi.py` | Helpers shared by the middleware: read a header, send a problem response |
 
 ## `app/schemas/`: request and response models
@@ -102,7 +105,7 @@ Agents never import FastAPI; routes never call a model.
 | `services/research.py` | `submit()` (query + run + guardrail flags + job in the caller's transaction, idempotency), `progress()` (counts for `/status`), `result()`, `trace()` (step tree), `cancel()` |
 | `services/comparisons.py` | `create()` (one run and job per architecture), `get()`, `start_evaluation_if_ready()` (row-locked so only the last finishing run queues the evaluation), `evaluate_placeholder()` (closes the comparison until Phase 9) |
 
-## `app/core/`: settings and logging
+## `app/core/`: settings, logging, tracing and metrics
 
 | File | What it does |
 |------|--------------|
@@ -110,6 +113,8 @@ Agents never import FastAPI; routes never call a model.
 | `core/config.py` | `Settings` (pydantic-settings): every environment variable with types and limits; blank keys count as missing; `missing_provider_keys()` for the worker's startup check; `get_settings()` cached |
 | `core/context.py` | Context variables for `request_id` and `run_id`, so they reach every log line without being passed around |
 | `core/logging.py` | `JsonFormatter`: one JSON object per log line with timestamp, level, message, request and run IDs, trace and span IDs, and any extra fields; `configure_logging()` |
+| `core/telemetry.py` | OpenTelemetry setup: one `TracerProvider` per process (`deep-research-api` or `deep-research-worker`), OTLP/HTTP exporter (Jaeger in compose), httpx client spans, FastAPI server spans except probes and `/metrics`; `span_attributes()` turns step input and output into attributes, with prompts and answers only when `TRACE_CAPTURE_CONTENT=true` |
+| `core/metrics.py` | The Prometheus catalogue in one place: request latency, queue depth and wait, runs by architecture, status and error code, run duration, model calls, latency, tokens, cost, fallbacks, rate-limit waits, breaker state, searches, MCP calls, guardrail actions. Labels are low-cardinality |
 
 ## `app/db/`: database
 
@@ -124,7 +129,7 @@ Agents never import FastAPI; routes never call a model.
 | `db/repositories/steps.py` | `add()`, `max_seq()` (for retry-safe numbering), `list_for_run()`, `build_tree()` (nests steps under their parents for `/trace`) |
 | `db/repositories/sources.py` | `upsert()` (one row per normalized URL per run; fills missing fields), `list_for_run()`, `mark_cited()` |
 | `db/repositories/reports.py` | `save()` (one report per run; a retry replaces it), `get_for_run()` |
-| `db/repositories/guardrail_events.py` | `record()` (stores flags, redactions and blocks; skips plain allows), `list_for_run()` |
+| `db/repositories/guardrail_events.py` | `record()` (stores flags, redactions and blocks, skips plain allows, counts each in `guardrail_actions_total`), `list_for_run()` |
 | `db/repositories/comparisons.py` | `create()`, `get()` (with runs and evaluations, optional row lock), `all_runs_terminal()` |
 | `db/repositories/jobs.py` | `enqueue()`: adds a job to the queue |
 
@@ -153,7 +158,7 @@ Agents never import FastAPI; routes never call a model.
 | File | What it does |
 |------|--------------|
 | `orchestrator/__init__.py` | Marks the package |
-| `orchestrator/orchestrator.py` | `RunOrchestrator.execute()`: start the run (or recover it), build the run context, run the graph under the deadline with a cancel watcher, map failures to codes (`deadline_exceeded`, `provider_unavailable`, `all_workers_failed`, `guardrail_blocked`, `internal_error`), run output guardrails and citation validation, save the report, mark cited sources, set `done`, trigger comparison evaluation |
+| `orchestrator/orchestrator.py` | `RunOrchestrator.execute()`: start the run (or recover it), build the run context, run the graph under the deadline with a cancel watcher, map failures to codes (`deadline_exceeded`, `provider_unavailable`, `all_workers_failed`, `guardrail_blocked`, `internal_error`), run output guardrails and citation validation, save the report, mark cited sources, set `done`, trigger comparison evaluation. The output checks are a `guardrail.output` step next to `research.run`; the outcome goes to `research_runs_total` and `research_run_duration_seconds`, and `research.status` / `research.error_code` go on the job span |
 | `orchestrator/collaborators.py` | Stand-ins used when no runtime is configured (unit tests): a model gateway and tools that fail loudly if called |
 
 ## `app/worker/`: the background worker
@@ -161,9 +166,9 @@ Agents never import FastAPI; routes never call a model.
 | File | What it does |
 |------|--------------|
 | `worker/__init__.py` | Marks the package |
-| `worker/main.py` | Entrypoint (`python -m app.worker.main`): check keys, wait for the database, build the runtime (exit code 4 if the routing policy is invalid), run until SIGTERM |
-| `worker/queue.py` | The Postgres queue in SQL: `claim()` (`FOR UPDATE SKIP LOCKED`), `heartbeat()`, `complete()`, `retry_or_fail()` (exponential backoff), `reap_stale()` |
-| `worker/worker.py` | `Worker`: `run_once()`/`drain()` for tests, `process()` (continue the API's trace, heartbeat, handler, complete or retry), handlers for research and evaluation jobs, `reap_once()` (requeue or fail runs of dead workers), `run_forever()` with bounded concurrency and graceful shutdown |
+| `worker/main.py` | Entrypoint (`python -m app.worker.main`): check keys, wait for the database, set up tracing, serve `/metrics` on `WORKER_METRICS_PORT` (9464), build the runtime (exit code 4 if the routing policy is invalid), run until SIGTERM, flush spans on exit |
+| `worker/queue.py` | The Postgres queue in SQL: `claim()` (`FOR UPDATE SKIP LOCKED`), `heartbeat()`, `complete()`, `retry_or_fail()` (exponential backoff), `reap_stale()`; a claimed job carries how long it waited |
+| `worker/worker.py` | `Worker`: `run_once()`/`drain()` for tests, `process()` (opens a `job.<type>` CONSUMER span from the job's `traceparent`, records queue wait, heartbeat, handler, complete or retry), handlers for research and evaluation jobs, `reap_once()` (requeue or fail runs of dead workers), `run_forever()` with bounded concurrency and graceful shutdown |
 
 ## `app/agents/`: the three architectures
 
@@ -178,7 +183,7 @@ Agents never import FastAPI; routes never call a model.
 | `agents/critique.py` | Architecture C: `outline`, `research`, `draft`, `critique` (structured `Critique`, records why it stops), `revise`, `finalize`; routing functions |
 | `agents/prompts.py` | Every system prompt, with a version tag (`PROMPT_VERSION`, now `agents-v2`: the ReAct prompt asks the agent to read 1–2 results after each search) so evaluations can tell prompt versions apart |
 | `agents/citations.py` | `validate_citations()`: removes `[n]` markers that point to sources the run never retrieved, rebuilds the citation list, counts valid, invalid and uncited paragraphs |
-| `agents/recorder.py` | `RunRecorder`: records each step as a database row and an OpenTelemetry span; `step()` context manager, `begin()`/`end()` for callbacks, parent tracking via a context variable, retry-safe numbering, truncation, `save_plan()` |
+| `agents/recorder.py` | `RunRecorder`: records each step as a database row and an OpenTelemetry span; `step()` context manager, `begin()`/`end()` for callbacks, parent tracking via a context variable, retry-safe numbering, truncation, `save_plan()`. Step input and output also become `research.input.*` / `research.output.*` span attributes, and runtime guardrail steps are counted |
 
 ## `app/llm/`: the AI gateway
 
@@ -187,8 +192,8 @@ Agents never import FastAPI; routes never call a model.
 | `llm/__init__.py` | Marks the package |
 | `llm/routing.py` | `ModelRole` (planner, worker, notes, critic, synthesizer, judge), `ModelTarget`, `RoutingPolicy` (ordered targets per role, economy routes, refuses a judge sharing the writers' family), `default_policy()` |
 | `llm/models.py` | `policy_from_settings()` (primary provider, keyed fallbacks never in the judge's family, judge chain), `model_family()` (family from the model name), `ModelFactory` (builds ChatGroq / ChatGoogleGenerativeAI / ChatOpenAI-for-OpenRouter / fake, with request rate limiters, SDK retries off) |
-| `llm/gateway.py` | `AIGateway` (process-wide: policy, factory, breakers, token limiters, structured-output method per provider) and `RunModelGateway` (per run: `chat_model()`, `chat()`, `structured()` with one repair retry); builds the retry → fallback chain |
-| `llm/callbacks.py` | `RecordingCallbackHandler`: enforces the budget before each call, records every model and tool call as a step with model, tokens and cost, feeds the circuit breakers |
+| `llm/gateway.py` | `AIGateway` (process-wide: policy, factory, breakers, token limiters, structured-output method per provider) and `RunModelGateway` (per run: `chat_model()`, `chat()`, `structured()` with one repair retry); builds the retry → fallback chain. Breaker changes are logged and published as `circuit_breaker_state`; token-limiter waits become `token_limiter.wait` span events and `llm_rate_limit_wait_seconds` |
+| `llm/callbacks.py` | `RecordingCallbackHandler`: enforces the budget before each call, records every model and tool call as a step with model, tokens and cost (`gen_ai.*` attributes, previews only with content capture on), updates model and MCP metrics, feeds the circuit breakers |
 | `llm/errors.py` | `is_retryable()` (429, timeouts, 5xx, `tool_use_failed`), `is_provider_unusable()` (401/403/404, and 413 when a request is larger than the provider accepts at all; these skip to the next provider instead of retrying), `ProviderUnavailable`, `TransientProviderError` |
 | `llm/circuit_breaker.py` | `CircuitBreaker` (closed → open after N failures → half-open probe) and `BreakerRegistry` (one per provider) |
 | `llm/token_limiter.py` | `TokenRateLimiter`: waits to stay under a model's tokens-per-minute limit (Groq free tier, kept per model); `estimate_tokens()` counts what is actually sent (message text and tool calls, not metadata) plus an output allowance |
@@ -203,7 +208,7 @@ Agents never import FastAPI; routes never call a model.
 | `tools/__init__.py` | Marks the package |
 | `tools/base.py` | MCP-shaped tool contract (`ToolSpec`, `ToolResult`, `ToolProvider`) and `ToolRegistry` (merges providers, enforces per-architecture allowlists, exposes LangChain tools) |
 | `tools/research_tools.py` | `RunTools`, one per run: `search()` (reserve budget, search, store and number sources), `read()` (fetch, skip thin pages, extract verified notes), `notes_for()`, `sources()`, `langchain_tools()` (web_search, read_source, finish, plus MCP tools when allowed) |
-| `tools/search.py` | `TavilySearch`, `DuckDuckGoSearch`, `FakeSearch`, and `SearchService` (fallback chain, breakers, cache); `build_search_service()` |
+| `tools/search.py` | `TavilySearch`, `DuckDuckGoSearch`, `FakeSearch`, and `SearchService` (fallback chain, breakers, cache; outcomes counted in `search_requests_total`); `build_search_service()` |
 | `tools/fetch.py` | `assert_public_url()` (SSRF guard), `Fetcher` (manual redirects, size and time caps, content-type check, trafilatura extraction), `FakeFetcher` |
 | `tools/notes.py` | `EvidenceNote(s)`, `extract_notes()` (fenced prompt to the notes model), `quote_in_text()` (verbatim-quote check) |
 | `tools/mcp.py` | Known MCP servers, `server_configs()` (allowlist only), `McpToolProvider` (loads tools via `langchain-mcp-adapters`, fences their output) |
@@ -259,6 +264,7 @@ database that is created and migrated automatically and truncated before each te
 | `tests/unit/test_routing.py` | Routing policy rules |
 | `tests/unit/test_run_state.py` | Legal and illegal status transitions |
 | `tests/unit/test_search_fetch_notes.py` | Tavily mapping, search fallback and cache, SSRF blocking, redirects, extraction, truncation, fencing, quote checks, schema examples |
+| `tests/unit/test_telemetry.py` | Span attributes keep numbers and labels but not content; breaker changes reach the gauge; request metrics use the route template |
 | `tests/unit/test_tool_registry.py` | Tool registry, allowlist, duplicates |
 | `tests/unit/test_urls.py` | URL normalization |
 | `tests/integration/conftest.py` | Test database setup, app settings, HTTP client over ASGI, offline runtime, worker |
@@ -266,6 +272,7 @@ database that is created and migrated automatically and truncated before each te
 | `tests/integration/test_architectures.py` | Each architecture's control flow on the offline providers; budget-limited runs |
 | `tests/integration/test_end_to_end.py` | Submit → worker → result → trace for all three; compare; cancel; deadline; graph errors |
 | `tests/integration/test_mcp.py` | MCP tools against a real stdio server: discovery, calls, fencing, allowlist |
+| `tests/integration/test_observability.py` | One run is one connected trace from the API span to the worker's spans; a failed run marks its job span as an error; `/metrics` exposes the catalogue |
 | `tests/integration/test_migrations.py` | Upgrade/downgrade round trip and no model drift |
 | `tests/integration/test_ready_with_database.py` | `/ready` returns 200 with a real database |
 | `tests/integration/test_recorder.py` | Step nesting in parallel branches, errors, running state, retries, truncation |
@@ -273,6 +280,20 @@ database that is created and migrated automatically and truncated before each te
 | `tests/integration/test_seed.py` | The seed script creates a complete demo run |
 | `tests/integration/test_tools.py` | Run tools on the database: search dedup, reads, failed fetches, LangChain tools, provider outage mapping |
 | `tests/integration/test_worker.py` | Queue claims, retries, heartbeats, reaper |
+
+---
+
+## `monitoring/`
+
+Used by `docker compose --profile monitoring up -d`.
+
+| File | What it does |
+|------|--------------|
+| `monitoring/prometheus.yml` | Scrapes the API (`api:8000/metrics`) and the worker (`worker:9464/metrics`) every 15 s; loads the alert rules |
+| `monitoring/alerts.yml` | 6 alert rules: `QueueBacklog`, `RunFailureRateHigh`, `CircuitBreakerOpen`, `FallbackRateHigh`, `GuardrailBlocksSpike`, `SubmitLatencySLO` (submit p95 over 200 ms) |
+| `monitoring/grafana/provisioning/datasources/prometheus.yml` | Adds Prometheus as Grafana's data source |
+| `monitoring/grafana/provisioning/dashboards/dashboards.yml` | Tells Grafana to load dashboards from the mounted folder |
+| `monitoring/grafana/dashboards/deep-research.json` | The 19-panel dashboard: runs and success rate, queue depth and wait, run duration, failures by code, model calls, latency, tokens, cost, fallbacks, breakers, guardrails, searches, API latency, MCP calls, rate-limit waits |
 
 ---
 

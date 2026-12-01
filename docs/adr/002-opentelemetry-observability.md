@@ -27,8 +27,10 @@ Option 3 for traces. Use the OpenTelemetry GenAI semantic conventions
 row; the worker extracts it and starts `research.run` as a child, so one run is
 one trace. The `trace_id` is stored on the run for the `/trace` endpoint.
 
-**Monitoring:** OpenTelemetry metrics exposed in Prometheus format at `/metrics`
-(catalogue in [ARCHITECTURE.md §9.2](../ARCHITECTURE.md#92-metrics)), JSON logs
+**Monitoring:** Prometheus metrics at `/metrics` on both processes (catalogue in
+[ARCHITECTURE.md §9.2](../ARCHITECTURE.md#92-metrics)). Amended in Phase 8: metrics
+use `prometheus_client` directly, because the OpenTelemetry metrics SDK's Prometheus
+exporter is still pre-release; traces stay on OpenTelemetry. JSON logs
 carrying `trace_id` and `run_id`, and an optional `monitoring` compose profile
 with Prometheus, Grafana and alert rules.
 

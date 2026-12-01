@@ -66,12 +66,14 @@ curl -s -X POST localhost:8000/research/query \
 
 ### 1a. Through the gateway middleware
 
-Every request passes four middleware layers, outermost first (installed by
-`app/gateway/__init__.py`):
+Every request passes five middleware layers, outermost first (installed by
+`app/gateway/__init__.py`). The OpenTelemetry server span (`app/core/telemetry.py`)
+wraps all of them, so even a rejected request is traced:
 
 ```mermaid
 flowchart LR
-    R["HTTP request"] --> M1["request_id.py<br/>X-Request-ID, access log,<br/>500s as problem+json"]
+    R["HTTP request"] --> M0["metrics.py<br/>latency by route template"]
+    M0 --> M1["request_id.py<br/>X-Request-ID, access log,<br/>500s as problem+json"]
     M1 --> M2["body_limit.py<br/>413 if over 16 KB"]
     M2 --> M3["auth.py<br/>401 if API_KEYS set<br/>and key missing"]
     M3 --> M4["rate_limit.py<br/>429 + Retry-After<br/>(5 submits/min)"]
@@ -80,6 +82,7 @@ flowchart LR
 
 | File | What happens |
 |------|--------------|
+| `app/gateway/metrics.py` | Times the request into `http_server_request_duration_seconds`, labelled by route template (never the raw path) |
 | `app/gateway/request_id.py` | Reads or creates `X-Request-ID`, stores it in a context variable (`app/core/context.py`) so every log line and error body carries it |
 | `app/gateway/body_limit.py` | Rejects bodies over `MAX_BODY_BYTES` before parsing |
 | `app/gateway/auth.py` | If `API_KEYS` is set, checks `X-API-Key` in constant time |
@@ -97,7 +100,9 @@ flowchart LR
 3. **Input guardrails** (`app/guardrails/input.py`, run by the pipeline in
    `app/guardrails/base.py`): `query_hygiene` blocks empty or junk queries;
    `prompt_injection_heuristic` flags (but allows) injection-looking text.
-4. **Trace context** from `app/api/deps.py` → `current_trace()` (filled in Phase 8).
+4. **Trace context** from `app/api/deps.py` → `current_trace()`: the request
+   span's W3C `traceparent`, stored on the job so the worker can continue the
+   same trace.
 
 ### 1c. One transaction writes three rows
 
@@ -151,6 +156,10 @@ flowchart TB
 `SKIP LOCKED` means two workers never take the same job: a row locked by one is
 skipped by the other.
 
+`process()` opens a `job.run_research` span of kind CONSUMER from the job's
+`traceparent`, so everything the worker does joins the trace the API started.
+The time the job waited in the queue goes to `research_queue_wait_seconds`.
+
 ---
 
 ## Step 3: The orchestrator starts the run
@@ -171,7 +180,11 @@ skipped by the other.
 5. `_run_graph()` runs `architecture.run(ctx)` with the run's deadline
    (`asyncio.wait_for`) while `_watch_for_cancel()` polls for cancellation.
 
-Everything the graph does is wrapped in a root step called `research.run`.
+Everything the graph does is wrapped in a step called `research.run`, under the
+job span. After the graph, the output checks run as a `guardrail.output` step
+beside it. When the run ends, the orchestrator records `research_runs_total` and
+`research_run_duration_seconds`, and puts `research.status` (and
+`research.error_code` on failure) on the job span.
 
 ---
 
@@ -345,7 +358,36 @@ research.run
 │  └─ llm.chat
 └─ agent.synthesize
    └─ llm.chat (openai/gpt-oss-120b)
+guardrail.output                            (report schema, citations)
 ```
+
+### 8a. The same run in Jaeger and Grafana
+
+Every step above is also an OpenTelemetry span, exported over OTLP/HTTP to
+Jaeger (`http://localhost:16686`). In Jaeger the run is one trace with a single
+root, across both services:
+
+```text
+POST /research/query                 deep-research-api
+└─ job.run_research (CONSUMER)       deep-research-worker
+   ├─ research.run
+   │  ├─ agent.plan → llm.chat → POST api.groq.com (httpx)
+   │  ├─ agent.worker[0..n]          (overlapping bars: they ran in parallel)
+   │  │  ├─ tool.web_search → POST api.tavily.com
+   │  │  └─ llm.chat (notes)         event: token_limiter.wait
+   │  └─ agent.synthesize → llm.chat
+   └─ guardrail.output
+```
+
+Spans carry counts, models, tokens and decisions (`research.input.*`,
+`research.output.*`, `gen_ai.*`); prompts and answers appear only with
+`TRACE_CAPTURE_CONTENT=true`. The `/trace` response includes the `trace_id` and
+a `jaeger_url` that opens this trace.
+
+Across runs, metrics answer "how is the system doing": the API serves
+`/metrics` on :8000 and the worker on :9464. With
+`docker compose --profile monitoring up -d`, Prometheus (:9090) scrapes both
+and evaluates 6 alert rules, and Grafana (:3000) shows the 19-panel dashboard.
 
 ---
 

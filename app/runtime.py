@@ -96,7 +96,7 @@ class ResearchRuntime:
         architecture: str,
         question: str,
     ) -> tuple[RunModelGateway, RunTools]:
-        llm = self.gateway.for_run(tracker, recorder)
+        llm = self.gateway.for_run(tracker, recorder, architecture=architecture)
         tools = RunTools(
             run_id=run_id,
             sessions=sessions,

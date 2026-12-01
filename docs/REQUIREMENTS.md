@@ -27,14 +27,14 @@ The "§" column points to the section of the brief. "Phase" points to
 | R10 | Fetch the final report, sources and the architecture that produced it | 4 | `/result` returns all three once `done` | 5 | done |
 | R11 | List the implemented architectures | 4 | `/research/architectures` returns 3 entries from the registry | 5 | done |
 | R12 | Run one query across all architectures and return an evaluation | 4, 5 | `POST /research/compare` creates one run per architecture and a stored evaluation | 5, 9 | in progress (evaluation in Phase 9) |
-| R13 | Return the recorded planning / search / synthesis trace for a run | 4 | `/trace` returns the step tree, plan versions and a tracing UI link | 5, 8 | in progress (Jaeger link in Phase 8) |
+| R13 | Return the recorded planning / search / synthesis trace for a run | 4 | `/trace` returns the step tree, plan versions and a tracing UI link | 5, 8 | done |
 | R14 | 2–3 architectures that are structurally different, not prompt variants | 2, 5 | Each architecture has a different control-flow owner (see [ARCHITECTURES.md](ARCHITECTURES.md)) | 2, 7 | done |
 | R15 | The caller can choose the architecture per request | 5 | `architecture` field on submit; unknown value returns 422 | 5 | done |
 | R16 | A concrete comparison method whose judgment is stored | 5 | `evaluations` rows with per-metric scores, rationale, judge model and winner | 9 | todo |
 | R17 | Document design and cost / latency / quality tradeoffs per architecture | 5 | [ARCHITECTURES.md](ARCHITECTURES.md) holds measured numbers from the benchmark | 2, 7, 9 | in progress (design written; measured numbers in Phase 9) |
-| R18 | Planning, search and synthesis instrumented as traced spans (OpenTelemetry, Langfuse or Logfire) | 6 | One OpenTelemetry trace per run, visible in Jaeger | 8 | todo |
-| R19 | A trace shows what was planned, which tools ran, what came back, and how the report was derived | 6 | Spans carry plan size, search queries, result counts, token usage and citation stats | 8 | todo |
-| R20 | README explains how to view traces locally | 6 | README section with steps and a screenshot | 10 | todo |
+| R18 | Planning, search and synthesis instrumented as traced spans (OpenTelemetry, Langfuse or Logfire) | 6 | One OpenTelemetry trace per run, visible in Jaeger | 8 | done |
+| R19 | A trace shows what was planned, which tools ran, what came back, and how the report was derived | 6 | Spans carry plan size, search queries, result counts, token usage and citation stats | 8 | done |
+| R20 | README explains how to view traces locally | 6 | README section with steps and a screenshot | 10 | in progress (README section done; screenshot in Phase 10) |
 
 ## Deliverables (from the brief)
 
@@ -69,7 +69,7 @@ production building blocks we add on top of the brief. Each one is designed in
 | N5 | **Model router**: each LLM call names a role (planner, worker, notes, critic, synthesizer, judge) and the router picks the model; cheaper models near the end of a budget | Changing a role's model is a config change; routing decisions are span attributes | [§7.1](ARCHITECTURE.md#71-model-router), [ADR 003](adr/003-ai-gateway-router-fallback.md) | 6 | done |
 | N6 | **Fallback providers**: ordered provider chain per role, a circuit breaker per provider, search fallback, and an offline fake provider | Simulated 429s and outages switch provider without failing the run; breaker opens after repeated failures | [§7.2](ARCHITECTURE.md#72-fallback-and-circuit-breakers) | 6 | done |
 | N7 | **Run orchestrator**: one component owns the run lifecycle (validated state transitions, deadline, cancellation, output guardrails, persistence); architectures plug in as strategies | Illegal state transitions raise; every terminal run has `finished_at` and, if failed, an error code | [§6](ARCHITECTURE.md#6-run-orchestrator-and-state-machine) | 5, 7 | done |
-| N8 | **Monitoring**: metrics for API, queue, runs, LLM usage, cost, fallbacks, breaker changes and guardrail actions; logs correlated to traces; documented SLOs and alert rules | `/metrics` exposes the catalogue in [§9](ARCHITECTURE.md#9-observability-and-monitoring); every log line carries `trace_id` and `run_id` | [§9](ARCHITECTURE.md#9-observability-and-monitoring), [ADR 002](adr/002-opentelemetry-observability.md) | 8 | todo |
+| N8 | **Monitoring**: metrics for API, queue, runs, LLM usage, cost, fallbacks, breaker changes and guardrail actions; logs correlated to traces; documented SLOs and alert rules | `/metrics` exposes the catalogue in [§9](ARCHITECTURE.md#9-observability-and-monitoring); every log line carries `trace_id` and `run_id` | [§9](ARCHITECTURE.md#9-observability-and-monitoring), [ADR 002](adr/002-opentelemetry-observability.md) | 8 | done |
 | N9 | **Durability**: runs survive API and worker restarts; work held by a dead worker is recovered | A job held by a killed worker is requeued within two minutes | [ADR 001](adr/001-postgres-job-queue.md) | 5 | done |
 | N10 | **Offline mode**: the full flow runs without any API key | `LLM_PROVIDER=fake SEARCH_PROVIDER=fake make e2e` passes | [ASSUMPTIONS.md A2](ASSUMPTIONS.md) | 6, 10 | done (fake model and fake web; full graphs in Phase 7) |
 | N11 | **Fair comparison**: all architectures share tools, budgets, router and synthesizer; the judge uses a different model family from the writers | The router refuses a policy whose judge and synthesizer share a model family | [ADR 005](adr/005-evaluation-method.md) | 2, 6, 9 | in progress (shared tools, router, synthesizer done; judge in Phase 9) |

@@ -13,7 +13,7 @@ along the way, and how it was verified.
 | 5 | API, gateway layer, orchestrator, queue worker | Done |
 | 6 | AI gateway (models) and tool layer | Done |
 | 7 | The three agent architectures (LangGraph) | Done (verified on real providers) |
-| 8 | Observability and monitoring (OpenTelemetry, Jaeger, metrics) | Planned |
+| 8 | Observability and monitoring (OpenTelemetry, Jaeger, metrics) | Done |
 | 9 | Evaluation and comparison (LLM judge, benchmark) | Planned |
 | 10 | Hardening, docs, Postman, MCP server, submission | Planned (Postman collection already exists) |
 
@@ -414,47 +414,74 @@ enough evidence ends the ReAct loop instead of burning nudges.
 
 ---
 
-## Phase 8: Observability and monitoring (planned)
+## Phase 8: Observability and monitoring
 
 **Goal.** Traces that show planning, search and synthesis as connected spans,
-not just logs (the 15% criterion), plus metrics and SLOs.
+not just logs (the 15% criterion), plus metrics, a dashboard and alerts.
 
-**Already in place:** every step opens an OpenTelemetry span (`RunRecorder`), the
-API stores a W3C `traceparent` on each job and the worker continues it, LLM spans
-carry `gen_ai.*` and `router.*` attributes, `trace_id` is stored on the run and
-returned by `/trace`, and Jaeger runs in compose. What is missing is the SDK
-that exports those spans.
+**One run is one trace across two processes.** The API stores a W3C
+`traceparent` on the job. The worker opens a `job.<type>` CONSUMER span from it,
+so the HTTP request, the queue hop, every node, model call, tool call and
+outgoing HTTP call nest under one root.
 
 ```mermaid
-flowchart LR
-    subgraph api["API process"]
-        s1["span: POST /research/query"]
+flowchart TB
+    subgraph api["API process (deep-research-api)"]
+        s1["POST /research/query<br/>(FastAPI server span)"]
     end
     subgraph db["PostgreSQL"]
         job["jobs.traceparent"]
     end
-    subgraph worker["Worker process"]
-        s2["span: research.run"]
-        s3["agent.plan"] --> s4["agent.worker[i]"] --> s5["tool.web_search / tool.fetch / llm.chat"]
+    subgraph worker["Worker process (deep-research-worker)"]
+        s2["job.run_research<br/>CONSUMER span"]
+        s3["research.run"]
+        s6["guardrail.output"]
+        s4["nodes: agent.plan, agent.worker[i], ..."]
+        s5["llm.chat / tool.web_search / tool.read_source"]
+        s7["httpx client spans<br/>(Groq, Tavily, page fetches)"]
     end
     s1 -->|"inject"| job -->|"extract"| s2
-    s2 --> s3
-    worker -->|OTLP| jg["Jaeger UI :16686"]
-    api -->|OTLP| jg
+    s2 --> s3 --> s4 --> s5 --> s7
+    s2 --> s6
+    worker -->|"OTLP/HTTP :4318"| jg["Jaeger UI :16686"]
+    api -->|"OTLP/HTTP :4318"| jg
 ```
 
-**Planned work**
+**What was built**
 
-1. `app/core/telemetry.py`: TracerProvider with OTLP exporter to Jaeger;
-   auto-instrument FastAPI, httpx, SQLAlchemy.
-2. Prompt previews on spans only when `TRACE_CAPTURE_CONTENT=true`.
-3. Metrics at `/metrics`: request latency, queue depth and wait, runs by status
-   and error code, model calls, tokens, cost, fallbacks, breaker state, guardrail
-   actions.
-4. Optional `monitoring` compose profile: Prometheus, Grafana dashboard, alert rules.
+| Area | Files | What it gives |
+|------|-------|---------------|
+| Tracing setup | `app/core/telemetry.py` | One `TracerProvider` per process, OTLP/HTTP exporter (Jaeger in compose; Phoenix or Langfuse take the same protocol), FastAPI and httpx instrumentation, probes and `/metrics` not traced |
+| Content safety | `app/core/telemetry.py` (`span_attributes`) | Step input and output become `research.input.*` / `research.output.*` attributes: numbers and labels always, prompts and answers only with `TRACE_CAPTURE_CONTENT=true` |
+| Queue hop | `app/worker/worker.py` | `job.<type>` CONSUMER span continued from `jobs.traceparent`, with job id, attempt and queue wait |
+| Run outcome | `app/orchestrator/orchestrator.py` | `research.status` and `research.error_code` on the job span (error status on failure); `guardrail.output` step after the graph |
+| Model calls | `app/llm/callbacks.py`, `app/llm/gateway.py` | `gen_ai.operation.name` on LLM spans, model and MCP metrics, breaker changes logged and published, `token_limiter.wait` span events |
+| Metrics | `app/core/metrics.py`, `app/api/metrics.py`, `app/gateway/metrics.py` | Prometheus catalogue; API `/metrics` (queue depth read from the database at scrape); worker `/metrics` on `WORKER_METRICS_PORT` (9464); request latency labelled by route template |
+| Monitoring stack | `monitoring/`, `docker-compose.yml` | `--profile monitoring` adds Prometheus (:9090, 6 alert rules) and Grafana (:3000, 19-panel dashboard, provisioned) |
 
-**Done when:** one run is one connected trace in Jaeger across API and worker,
-with parallel workers visibly overlapping.
+**Metrics catalogue** (labels are low-cardinality: never a run id, URL or query)
+
+| Area | Metrics |
+|------|---------|
+| API | `http_server_request_duration_seconds`, `research_queue_depth` |
+| Runs | `research_runs_total` (architecture, status, error code), `research_run_duration_seconds`, `research_queue_wait_seconds` |
+| Models | `llm_requests_total`, `llm_request_duration_seconds`, `llm_tokens_total`, `llm_cost_usd_total`, `llm_fallbacks_total`, `llm_rate_limit_wait_seconds`, `circuit_breaker_state` |
+| Tools and guardrails | `search_requests_total`, `mcp_tool_calls_total`, `guardrail_actions_total` |
+
+**Alert rules** (`monitoring/alerts.yml`): `QueueBacklog` (over 20 waiting
+jobs for 5 min), `RunFailureRateHigh` (over 10% of runs in 15 min),
+`CircuitBreakerOpen`, `FallbackRateHigh` (over 30% of model calls),
+`GuardrailBlocksSpike`, `SubmitLatencySLO` (submit p95 over 200 ms).
+
+**Decision.** Metrics use `prometheus_client` directly, because the OpenTelemetry
+metrics SDK's Prometheus exporter is still pre-release; traces stay on
+OpenTelemetry (ADR 002 amended).
+
+**Verified:** 214 tests, including one run being one connected trace and a
+failed run marking its job span as an error. A real Groq and Tavily ReAct run
+produced one Jaeger trace of 38 spans with a single root spanning both services;
+Prometheus scraped both targets with all 6 rules loaded; the Grafana dashboard
+was provisioned.
 
 ---
 

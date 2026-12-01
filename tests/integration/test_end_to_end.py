@@ -50,7 +50,8 @@ async def test_run_completes_end_to_end(client, worker, architecture):
     assert body["usage"]["searches"] > 0
 
     trace = (await client.get(f"/research/{run_id}/trace")).json()
-    [root] = trace["steps"]
+    root, output_check = trace["steps"]  # the output guardrail runs after the graph
+    assert output_check["name"] == "guardrail.output"
     assert root["name"] == "research.run"
     assert root["status"] == "ok"
     names = {step["name"] for step in flatten(trace["steps"])}
@@ -65,7 +66,8 @@ async def test_parallel_workers_nest_under_the_root_in_the_trace(client, worker)
     ).json()["run_id"]
     await worker.drain()
     trace = (await client.get(f"/research/{run_id}/trace")).json()
-    [root] = trace["steps"]
+    root, output_check = trace["steps"]  # the output guardrail runs after the graph
+    assert output_check["name"] == "guardrail.output"
     workers = [c for c in root["children"] if c["name"].startswith("agent.worker")]
     assert len(workers) >= 2
     for w in workers:
