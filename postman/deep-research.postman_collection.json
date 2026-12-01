@@ -1125,7 +1125,7 @@
             "description": "",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"query\": \"   \"\n}",
+              "raw": "{\n  \"query\": \"          \"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1151,7 +1151,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"query\": \"   \"\n}",
+                  "raw": "{\n  \"query\": \"          \"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -1168,7 +1168,7 @@
                   "value": "application/problem+json"
                 }
               ],
-              "body": "{\n  \"type\": \"https://deep-research.local/problems/validation-error\",\n  \"title\": \"Invalid request\",\n  \"status\": 422,\n  \"detail\": \"The request body or parameters failed validation.\",\n  \"instance\": \"/research/query\",\n  \"request_id\": \"b34765e0bd3341d0b04d2a8343e05c14\",\n  \"errors\": [\n    {\n      \"location\": [\n        \"body\",\n        \"query\"\n      ],\n      \"message\": \"String should have at least 5 characters\",\n      \"type\": \"string_too_short\"\n    }\n  ]\n}"
+              "body": "{\n  \"type\": \"https://deep-research.local/problems/guardrail-blocked\",\n  \"title\": \"Query rejected by input guardrail\",\n  \"status\": 422,\n  \"detail\": \"The query is empty.\",\n  \"instance\": \"/research/query\",\n  \"request_id\": \"e22e11721d5a41aaad2787ef58b2aa45\",\n  \"guardrail\": \"query_hygiene\"\n}"
             }
           ],
           "event": [
@@ -1184,7 +1184,8 @@
                   "    const p = pm.response.json();",
                   "    pm.expect(p).to.have.property(\"title\");",
                   "    pm.expect(p).to.have.property(\"request_id\");",
-                  "});"
+                  "});",
+                  "pm.test(\"blocked by the query_hygiene guardrail\", () => pm.expect(pm.response.json().guardrail).to.eql(\"query_hygiene\"));"
                 ]
               }
             }

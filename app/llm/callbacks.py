@@ -24,7 +24,7 @@ from app.core import metrics
 from app.core.telemetry import capture_content
 from app.domain.enums import StepType
 from app.llm.circuit_breaker import BreakerRegistry
-from app.llm.errors import is_provider_unusable, is_retryable
+from app.llm.errors import is_bad_generation, is_provider_unusable, is_retryable
 
 
 class StepLifecycle(Protocol):
@@ -181,7 +181,9 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
             return
         step, provider = entry
         role, _, started = self._calls.pop(run_id, ("unknown", "", time.perf_counter()))
-        if is_retryable(error) or is_provider_unusable(error):
+        # A bad generation is retried like an outage, but the provider is healthy: it
+        # must not open the breaker and block this model for every other run.
+        if (is_retryable(error) or is_provider_unusable(error)) and not is_bad_generation(error):
             self.breakers.get(f"{provider}:{step.handle.model}").record_failure()
         self._observe_llm(provider, step.handle.model, role, "error", started)
         await self.recorder.end(step, error=error)

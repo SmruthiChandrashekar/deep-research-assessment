@@ -68,14 +68,24 @@ def is_provider_unusable(exc: BaseException) -> bool:
     return any(hint in type(exc).__name__ for hint in _UNUSABLE_NAME_HINTS)
 
 
+# The provider checked the model's output and rejected it (Groq returns 400 with these
+# codes): the model ignored a forced tool call, or wrote JSON that fails the schema.
+# Sampling again usually works; the provider itself is healthy.
+_BAD_GENERATION_CODES = ("tool_use_failed", "json_validate_failed")
+
+
+def is_bad_generation(exc: BaseException) -> bool:
+    """One bad answer from a working model: worth retrying (and falling back on),
+    but not a sign of an outage, so it must not count toward the circuit breaker."""
+    return any(code in str(exc) for code in _BAD_GENERATION_CODES)
+
+
 def is_retryable(exc: BaseException) -> bool:
     if isinstance(exc, ProviderUnavailable | TransientProviderError):
         return True
     if is_daily_quota(exc):
         return False  # a 429, but not one that clears in seconds
-    # A model that ignores a forced tool call (Groq: 400 "tool_use_failed") often
-    # complies on the next attempt.
-    if "tool_use_failed" in str(exc):
+    if is_bad_generation(exc):
         return True
     if isinstance(exc, httpx.TimeoutException | httpx.TransportError | TimeoutError | ConnectionError):
         return True

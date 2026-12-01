@@ -259,6 +259,68 @@ def test_forced_tool_refusals_are_retried():
     assert not is_retryable(BadRequest("context length exceeded"))
 
 
+GROQ_BAD_JSON = (
+    "Error code: 400 - {'error': {'message': \"Failed to generate JSON. Please adjust your prompt.\", "
+    "'type': 'invalid_request_error', 'code': 'json_validate_failed'}}"
+)
+
+
+class _BadRequest(Exception):
+    status_code = 400
+
+
+class _BadJsonThenOk(FakeChatModel):
+    """Fails like Groq's server-side JSON validation ``bad_times`` times, then answers."""
+
+    bad_times: int = 0
+    bad_calls: int = 0
+
+    def _generate(self, *args, **kwargs):
+        if self.bad_calls < self.bad_times:
+            self.bad_calls += 1
+            raise _BadRequest(GROQ_BAD_JSON)
+        return super()._generate(*args, **kwargs)
+
+
+def test_bad_generations_are_retried_but_not_provider_failures():
+    from app.llm.errors import is_bad_generation, is_provider_unusable, is_retryable
+
+    for code in ("json_validate_failed", "tool_use_failed"):
+        error = _BadRequest(f"Error code: 400 - {{'code': '{code}'}}")
+        assert is_bad_generation(error)
+        assert is_retryable(error)
+        assert not is_provider_unusable(error)
+    assert not is_bad_generation(_BadRequest("context length exceeded"))
+    assert not is_bad_generation(_BadRequest("Error code: 429 - rate limit"))
+
+
+def test_json_validate_failed_is_retried_on_the_same_model_without_tripping_the_breaker():
+    models = {
+        "model-a": _BadJsonThenOk(model_name="model-a", bad_times=1),
+        "model-b": FakeChatModel(model_name="model-b"),
+    }
+    gateway, llm, recorder, _ = make_gateway(models)
+    reply = run(llm.structured(ModelRole.WORKER, "Plan research on heat pumps", Plan))
+    assert len(reply.subquestions) >= 2
+    calls = recorder.named("llm.chat")
+    assert [c.model for c in calls] == ["model-a", "model-a"]  # one bad generation, then a retry
+    assert "json_validate_failed" in (calls[0].error or "")
+    assert gateway.breakers.get("fake-a:model-a").consecutive_failures == 0
+
+
+def test_repeated_bad_json_falls_back_to_the_next_model_and_keeps_the_breaker_closed():
+    models = {
+        "model-a": _BadJsonThenOk(model_name="model-a", bad_times=99),
+        "model-b": FakeChatModel(model_name="model-b"),
+    }
+    gateway, llm, recorder, _ = make_gateway(models, economy=False)
+    reply = run(llm.structured(ModelRole.WORKER, "Plan research on heat pumps", Plan))
+    assert len(reply.subquestions) >= 2
+    assert [c.model for c in recorder.named("llm.chat")] == ["model-a", "model-a", "model-b"]
+    assert gateway.breakers.get("fake-a:model-a").state is BreakerState.CLOSED
+    assert gateway.breakers.get("fake-a:model-a").consecutive_failures == 0
+
+
 def test_token_limiter_waits_for_the_window_instead_of_overspending():
     from app.llm.token_limiter import TokenRateLimiter
 

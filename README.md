@@ -172,6 +172,9 @@ POST /research/query                      api: the submit request
    └─ guardrail.output                     citations kept and removed
 ```
 
+Jaeger keeps traces on disk (the `jaegerdata` volume) for 7 days, so they survive
+restarts; `docker compose down -v` deletes them along with the database.
+
 Guardrail decisions (`guardrail.repeat_action`, `guardrail.finish_without_evidence`,
 `guardrail.quote_check`) are spans too, and a `token_limiter.wait` event marks
 time spent waiting for a free tier's tokens-per-minute budget. Prompts and
