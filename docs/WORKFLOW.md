@@ -295,12 +295,16 @@ it adds up to two sub-questions (plan version 2) and sends one more round.
 
 ```mermaid
 flowchart LR
-    rep["ResearchReport"] --> og["guardrails/output.py<br/>report_schema"]
+    rep["ResearchReport"] --> og["guardrails/output.py<br/>report_schema,<br/>secret_redaction"]
     og --> cv["agents/citations.py<br/>remove [n] not in this run's sources,<br/>rebuild citation list, count stats"]
     cv --> save["repositories/reports.py: save<br/>repositories/sources.py: mark_cited<br/>repositories/runs.py: usage, transition → done"]
     save --> cmp{"part of a comparison?"}
-    cmp -- "yes, last to finish" --> ev["services/comparisons.py:<br/>enqueue evaluate_comparison"]
+    cmp -- yes --> ev["services/comparisons.py: advance()<br/>queue the next run, or<br/>evaluate_comparison after the last"]
 ```
+
+`secret_redaction` (`app/guardrails/secrets.py`) masks anything shaped like an
+API key or private key that a page or a model copied into the report; the same
+patterns mask secrets in every log line.
 
 If anything went wrong earlier, `_fail()` sets `failed` with a code instead:
 `deadline_exceeded`, `provider_unavailable`, `all_workers_failed`,
@@ -402,13 +406,45 @@ sequenceDiagram
     participant SVC as services/comparisons.py
     participant DB as PostgreSQL
     participant WK as Worker
+    participant EV as evaluation/evaluator.py
     U->>API: POST /research/compare
-    API->>SVC: create(): 1 query, 1 comparison, 3 runs, 3 jobs
+    API->>SVC: create(): 1 query, 1 comparison, 3 runs, a job for the first
     API-->>U: 202 {comparison_id, run_ids}
-    WK->>DB: runs each architecture (possibly in parallel)
-    WK->>SVC: last run done → start_evaluation_if_ready (row lock)
-    WK->>SVC: evaluate_comparison job (placeholder until Phase 9)
+    loop each architecture, one at a time
+        WK->>DB: run it (same path as a single run)
+        WK->>SVC: run ended → advance() (row lock): queue the next run
+    end
+    WK->>SVC: last run ended → advance(): queue evaluate_comparison
+    WK->>EV: evaluate_comparison(comparison_id)
+    EV->>DB: load reports, cited sources, usage (short transaction)
+    EV->>EV: measured metrics, grounding per run, judge per pair (both orders)
+    EV->>DB: evaluations rows, winner, summary (row lock)
     U->>API: GET /research/compare/{id}
+```
+
+Runs go one at a time (`COMPARISON_SEQUENTIAL=true`, the default) so they don't
+share a free tier's per-model token budget and their latencies stay comparable.
+A cancelled run is skipped. The evaluation (`app/evaluation/`, method in
+[EVALUATION.md](EVALUATION.md)):
+
+| Step | File | What happens |
+|------|------|--------------|
+| Measured metrics | `app/evaluation/metrics.py` | Citation validity and density, source coverage, efficiency; up to 8 cited sentences sampled, seeded by the run id |
+| Grounding | `app/evaluation/judge.py` → `check_grounding()` | One judge call per run labels each sampled claim supported, partial or unsupported against the stored source text |
+| Pairwise judge | `app/evaluation/judge.py` → `judge_pair()` | Each pair judged twice, positions swapped, names hidden; disagreement → tie (position bias) |
+| Score and store | `app/evaluation/scoring.py`, `evaluator.py` | `overall = 100 × (0.6 × judge + 0.4 × quality)`; rank, winner, summary; one `evaluations` row per run |
+
+The judge model comes from a different family than the writers (Gemini judging
+Groq's gpt-oss), and its calls are spans in the comparison's trace. Example
+`GET /research/compare/{id}` (shortened, from the measured heat-pump comparison):
+
+```json
+{"status": "done", "winner_run_id": "…",
+ "evaluations": [
+   {"architecture": "critique", "overall_score": 90.0, "rank": 1,
+    "judge_model": "gemini-3.5-flash", "judge_prompt_version": "judge-v1"},
+   {"architecture": "react", "overall_score": 51.3, "rank": 2}],
+ "summary": "critique ranked first: critique (90.0), then react (51.3). …"}
 ```
 
 ### Cancel a running run
@@ -427,8 +463,10 @@ attempt the run fails with `worker_lost`.
 
 ### A provider has an outage
 
-Retries with backoff on the same provider, then the next keyed provider, then the
-breaker skips the broken provider for 30 s. If no provider is left, the run fails
+Retries with backoff on the same model, then the same provider's other model
+(gpt-oss 20b ↔ 120b), then the next keyed provider; an open breaker (per
+`provider:model`) skips that model for 30 s. A daily-quota 429 is not retried:
+it moves straight to the next target. If no provider is left, the run fails
 with `provider_unavailable` (see Phase 6 in [PHASES.md](PHASES.md)).
 
 ### The budget runs out
@@ -436,3 +474,41 @@ with `provider_unavailable` (see Phase 6 in [PHASES.md](PHASES.md)).
 Nodes catch `BudgetExceeded`, note a limitation, and move on to synthesis, which
 runs under the budget's grace. The run ends `done` with a report that says it was
 cut short. Only the deadline cannot be waived.
+
+### The same research through MCP
+
+An MCP client (Claude Desktop, an IDE, another agent) connects to `/mcp`
+(streamable HTTP) or launches `python -m app.mcp_server` (stdio).
+`app/mcp_server.py` turns each tool call into a REST call made in-process, so
+nothing in this walkthrough changes:
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant G as Gateway middleware
+    participant M as mcp_server.py
+    participant R as research.py routes
+    C->>G: tools/call start_research {query}
+    G->>M: API key and rate limit passed
+    M->>M: Host header allowed (DNS-rebinding check)
+    M->>R: POST /research/query (httpx ASGI client, no network hop)
+    R-->>M: 202 {run_id}
+    M-->>C: tool result {run_id, status: queued}
+    C->>M: get_research_status / get_research_result
+    M->>R: GET /research/{id}/status, /result
+    R-->>M: JSON, or problem+json on error
+    M-->>C: tool result, or a tool error with the problem's detail
+```
+
+Tools: `list_architectures`, `start_research`, `get_research_status`,
+`get_research_result`, `cancel_research`, `compare_architectures`,
+`get_comparison`. Resources: `research://runs/{run_id}/report` (Markdown) and
+`research://runs/{run_id}/trace` (JSON).
+
+### Checking the whole path end to end
+
+`scripts/e2e.sh` (or `scripts/e2e.ps1`) walks a running stack with curl:
+health, a guardrail 422, submit, poll, report, trace, compare, metrics and MCP.
+`pytest -m e2e` (`tests/e2e/test_live_stack.py`) checks the same against
+`E2E_BASE_URL`. CI runs both, plus the Postman collection through newman, on the
+real compose stack with fake providers.

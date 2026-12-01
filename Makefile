@@ -1,6 +1,6 @@
 # Common tasks. On Windows without make, use scripts/dev.ps1 (same targets).
 .DEFAULT_GOAL := help
-.PHONY: help install up down logs ps api worker migrate migration seed smoke lint format typecheck test test-integration check
+.PHONY: help install up down logs ps api worker migrate migration seed smoke lint format typecheck test test-integration check e2e mcp-stdio
 
 help:              ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -55,5 +55,12 @@ test:              ## Unit tests (no database needed)
 
 test-integration:  ## Integration tests (needs DATABASE_URL pointing at Postgres)
 	uv run pytest -m integration
+
+e2e:               ## End-to-end against the running stack (make up first): curl script, then pytest -m e2e
+	./scripts/e2e.sh
+	uv run pytest -m e2e
+
+mcp-stdio:         ## Serve MCP over stdio (for Claude Desktop and other local MCP clients)
+	uv run python -m app.mcp_server
 
 check: lint typecheck test  ## Everything CI runs except integration tests

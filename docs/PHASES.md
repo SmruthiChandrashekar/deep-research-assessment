@@ -1,6 +1,6 @@
 # The ten phases, explained
 
-How the Agentic Deep Research Platform was (and will be) built, one phase at a
+How the Agentic Deep Research Platform was built, one phase at a
 time: what each phase is for, what it produced, how it works, the decisions made
 along the way, and how it was verified.
 
@@ -15,7 +15,7 @@ along the way, and how it was verified.
 | 7 | The three agent architectures (LangGraph) | Done (verified on real providers) |
 | 8 | Observability and monitoring (OpenTelemetry, Jaeger, metrics) | Done |
 | 9 | Evaluation and comparison (LLM judge, benchmark) | Done (benchmark pending quota) |
-| 10 | Hardening, docs, Postman, MCP server, submission | Planned (Postman collection already exists) |
+| 10 | Hardening, docs, Postman, MCP server, submission | Done (screenshot, AI-usage review and full benchmark left) |
 
 Related reading: [WORKFLOW.md](WORKFLOW.md) (one request end to end),
 [CODEBASE.md](CODEBASE.md) (every file), [INTERVIEW_SCRIPT.md](INTERVIEW_SCRIPT.md)
@@ -565,17 +565,52 @@ the judge is down, and sequential runs that skip cancelled ones.
 
 ---
 
-## Phase 10: Hardening, documentation, submission (planned)
+## Phase 10: Hardening, documentation, submission
 
-**Goal.** A reviewer can run everything in five minutes from a fresh clone.
+**Goal.** A reviewer can run everything in five minutes from a fresh clone, and
+any MCP client can use the platform.
 
-**Already in place:** CI, gitleaks, the Postman collection
-(`postman/deep-research.postman_collection.json`), README, this guide set.
+```mermaid
+flowchart TB
+    subgraph clients["Clients"]
+        pm["Postman / curl"]
+        cd["Claude Desktop, IDE,<br/>another agent"]
+    end
+    subgraph api["API process"]
+        gw["Gateway middleware<br/>API key, rate limits, size, tracing"]
+        rest["REST routes<br/>/research/..."]
+        mcp["MCP server /mcp<br/>(streamable HTTP)<br/>7 tools, 2 resources"]
+    end
+    stdio["python -m app.mcp_server<br/>(stdio, logs on stderr)"]
+    pm --> gw --> rest
+    cd --> gw --> mcp
+    cd -.-> stdio
+    mcp -- "in-process httpx<br/>ASGI client" --> rest
+    stdio -- "in-process" --> rest
+```
 
-**Planned work**
+**What was built**
 
-1. End-to-end test with fake providers in CI; coverage targets.
-2. `scripts/e2e.sh` (and a PowerShell twin) as the curl version of the Postman flow.
-3. `docs/AI_USAGE.md`: where AI assistants helped and what was reviewed or corrected.
-4. Optional MCP server: the platform's operations as MCP tools at `/mcp`.
-5. Fresh-clone check, then submit the repository and the Postman collection.
+| Area | Files | What it gives |
+|------|-------|---------------|
+| Inbound MCP server | `app/mcp_server.py`, `app/main.py` | FastMCP with 7 tools (`list_architectures`, `start_research`, `get_research_status`, `get_research_result`, `cancel_research`, `compare_architectures`, `get_comparison`) and 2 resources (a run's report and trace). Mounted at `/mcp` behind the gateway, with DNS-rebinding protection (`MCP_ALLOWED_HOSTS`); also stdio. Tools call the REST API in-process, so validation, guardrails, idempotency and errors are shared, and a REST error becomes an MCP tool error |
+| Secret redaction | `app/guardrails/secrets.py`, `guardrails/output.py`, `core/logging.py` | Output guardrail `secret_redaction` masks credential-shaped strings (Groq, OpenAI, Gemini, Tavily, GitHub, AWS, Slack, bearer tokens, private keys) in reports; the JSON log formatter masks them in every message, field and traceback |
+| End-to-end | `scripts/e2e.sh`, `scripts/e2e.ps1`, `tests/e2e/test_live_stack.py` | curl and PowerShell walkthroughs of a running stack (health, guardrail 422, submit, poll, report, trace, compare, metrics, MCP; retry on 429 with `Retry-After`), and pytest checks run with `-m e2e` (excluded by default) |
+| CI | `.github/workflows/ci.yml` | New `e2e` job: the real compose stack with fake providers, then `e2e.sh`, `pytest -m e2e` and the Postman collection through newman |
+| Postman | `postman/deep-research.postman_collection.json` | Regenerated: 6 folders, 17 requests each with tests, 16 saved example responses, self-repeating polls, an MCP folder, `api_key` via collection auth |
+| Tests | `tests/integration/test_mcp_server.py`, `tests/unit/test_secret_redaction.py`, `tests/unit/test_worker_main.py` | MCP over real JSON-RPC, redaction in reports and logs, worker exit codes and graceful shutdown |
+| Docs and tasks | `README.md`, `docs/AI_USAGE.md`, `Makefile`, `scripts/dev.ps1` | 5-minute quickstart, Claude Desktop MCP config, where AI helped and what was reviewed; `make e2e`, `make mcp-stdio` |
+
+**Verified:** 247 tests plus 4 end-to-end, ruff and strict mypy clean; coverage
+89% (agents 93%, llm 91%, evaluation 95%, worker 91%, up from 69% after the
+entrypoint tests). A fresh copy of the repository with no `.env` installs, passes
+all checks, builds and migrates in Docker, starts in 18 s, passes all 14 checks in
+`scripts/e2e.sh` and 4/4 in `pytest -m e2e`, and leaves the run's trace in Jaeger.
+
+**Found while doing it:** the e2e scripts hit the submit rate limit when run back
+to back (they now wait for `Retry-After`); Windows PowerShell 5.1 wraps top-level
+JSON arrays (the script unrolls them); the MCP metrics wrapper hid tool signatures
+from FastMCP (fixed with `functools.wraps`).
+
+**Left before submission:** a Jaeger screenshot in the README, the author's own
+review section in `docs/AI_USAGE.md`, and the full ten-query benchmark.

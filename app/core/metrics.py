@@ -66,6 +66,9 @@ GUARDRAIL_ACTIONS = Counter(
     "guardrail_actions_total", "Guardrail findings.", ["guardrail", "stage", "action"]
 )
 SEARCH_REQUESTS = Counter("search_requests_total", "Web searches.", ["provider", "outcome"])
+MCP_SERVER_REQUESTS = Counter(
+    "mcp_server_requests_total", "Calls to this platform's own MCP tools.", ["tool", "outcome"]
+)
 MCP_TOOL_CALLS = Counter(
     "mcp_tool_calls_total", "Calls to external MCP tools.", ["server", "tool", "outcome"]
 )

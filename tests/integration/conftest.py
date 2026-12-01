@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import pool, text
 from sqlalchemy.engine import make_url
@@ -88,11 +90,33 @@ async def client(
 ) -> AsyncIterator[AsyncClient]:
     """The real app (gateway, routes, lifespan) over ASGI, on the test database."""
     app = create_app(app_settings)
-    async with (
-        app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http,
-    ):
+    async with running(app), AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
         yield http
+
+
+@asynccontextmanager
+async def running(app: FastAPI) -> AsyncIterator[None]:
+    """Run the app's lifespan in a task of its own, as a server would. The MCP
+    transport's task group must close in the task that opened it, and an async
+    fixture's teardown runs in a different task from its setup."""
+    started, stop = asyncio.Event(), asyncio.Event()
+
+    async def lifespan() -> None:
+        async with app.router.lifespan_context(app):
+            started.set()
+            await stop.wait()
+
+    task = asyncio.create_task(lifespan())
+    ready = asyncio.create_task(started.wait())
+    await asyncio.wait({task, ready}, return_when=asyncio.FIRST_COMPLETED)
+    ready.cancel()
+    if task.done():
+        task.result()  # startup failed: raise its error
+    try:
+        yield
+    finally:
+        stop.set()
+        await task
 
 
 @pytest.fixture

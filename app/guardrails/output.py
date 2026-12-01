@@ -1,6 +1,7 @@
 """Output-stage guardrails, run by the orchestrator on every report before it is
-saved. Citation validation (removing ``[n]`` markers that point to sources the
-run never retrieved) joins this stage in Phase 7."""
+saved: ``report_schema`` (block an invalid report) and ``secret_redaction`` (mask
+credential-shaped strings). Citation validation (``citation_validity``) runs right
+after, in the orchestrator, because it needs the run's sources."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 
 from app.domain.report import ResearchReport
 from app.guardrails.base import Action, GuardrailPipeline, GuardrailResult, Stage
+from app.guardrails.secrets import redact
 
 
 class ReportSchema:
@@ -29,5 +31,26 @@ class ReportSchema:
         return GuardrailResult(self.name, self.stage, Action.ALLOW)
 
 
+class SecretRedaction:
+    """Credential-shaped strings copied from a web page or tool output into the
+    report are replaced with ``[REDACTED]``."""
+
+    name = "secret_redaction"
+    stage = Stage.OUTPUT
+
+    async def check(self, value: Any) -> GuardrailResult:
+        data = value.model_dump() if isinstance(value, ResearchReport) else value
+        cleaned, count = redact(data)
+        if not count:
+            return GuardrailResult(self.name, self.stage, Action.ALLOW)
+        return GuardrailResult(
+            self.name,
+            self.stage,
+            Action.REDACT,
+            f"masked {count} credential-shaped string(s)",
+            replacement=ResearchReport.model_validate(cleaned),
+        )
+
+
 def output_guardrails() -> GuardrailPipeline:
-    return GuardrailPipeline([ReportSchema()])
+    return GuardrailPipeline([ReportSchema(), SecretRedaction()])

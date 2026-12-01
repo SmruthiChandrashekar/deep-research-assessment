@@ -380,7 +380,7 @@ flowchart LR
 | `repeat_action` | runtime | flag | The same search or read repeated within a run (loop detection in architecture A) |
 | `report_schema` | output | block | The report parses into the report model with at least two sections |
 | `citation_validity` | output | redact | Removes `[n]` markers that point to sources the run never retrieved, and counts them |
-| `secret_redaction` | output | redact | Strings shaped like API keys or tokens are masked in reports, logs and spans |
+| `secret_redaction` | output | redact | Strings shaped like API keys, tokens or private keys are masked in reports and in every log line, field and traceback ([app/guardrails/secrets.py](../app/guardrails/secrets.py)); spans carry no free text unless `TRACE_CAPTURE_CONTENT=true` |
 
 ## 9. Observability and monitoring
 

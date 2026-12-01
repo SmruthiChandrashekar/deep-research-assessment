@@ -8,12 +8,12 @@ PostgreSQL and traced with OpenTelemetry.
 **Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) ·
 LangGraph · LangChain · OpenTelemetry · uv
 
-> **Status:** Phases 1–8 done. The API, gateway layer, guardrails, orchestrator,
-> queue worker, AI gateway (LangChain models with routing, retries, fallback and
-> circuit breakers), tools (search, safe fetch, verified evidence notes, MCP) and
-> the three LangGraph architectures all work and produce cited reports; every run
-> is one OpenTelemetry trace in Jaeger, and both processes expose Prometheus
-> metrics. Next: the LLM-judge comparison (Phase 9).
+> **Status:** All ten phases done. Three LangGraph architectures produce cited
+> reports through an AI gateway with routing, fallback and circuit breakers; runs
+> are queued in Postgres and traced end to end in Jaeger; `/compare` stores a
+> bias-controlled judged evaluation; the platform is also an MCP server. 247
+> tests (89% coverage), an end-to-end suite against the Docker stack, and a Postman collection.
+> Measured results and their limits: [docs/EVALUATION.md](docs/EVALUATION.md).
 > Start with [docs/PHASES.md](docs/PHASES.md) and [docs/WORKFLOW.md](docs/WORKFLOW.md);
 > plan in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
@@ -43,13 +43,20 @@ Requirements: [uv](https://docs.astral.sh/uv/) and Docker. On Windows without
 
 ```bash
 make install        # uv sync + pre-commit hooks
-make up             # db, jaeger, api, worker
-make ps             # all services healthy?
-curl localhost:8000/ready
+make up             # db, migrations, jaeger, api, worker (builds the image)
+make e2e            # curl walkthrough + end-to-end tests against the stack
 ```
 
+`make e2e` submits a run, polls it, reads the report and trace, runs a comparison,
+and checks metrics and MCP, printing each step (about a minute with fake
+providers). The same walkthrough is in Postman: import
+[postman/deep-research.postman_collection.json](postman/deep-research.postman_collection.json)
+and run its folders in order.
+
 With no `.env` file the stack uses offline fake providers, so it runs with no API
-keys. To use real providers, copy `.env.example` to `.env` and fill in the keys.
+keys: reports are built from a small offline corpus, which exercises every code
+path but isn't real research. To use real providers, copy `.env.example` to `.env`
+and fill in the keys (free tiers of Groq, Gemini and Tavily are enough).
 
 | URL | What |
 |-----|------|
@@ -99,6 +106,45 @@ curl -s -X POST localhost:8000/research/compare -H 'Content-Type: application/js
 
 Errors use `application/problem+json`; every response has `X-Request-ID`. Full
 interactive docs: http://localhost:8000/docs.
+
+## Postman
+
+[postman/deep-research.postman_collection.json](postman/deep-research.postman_collection.json)
+has six folders: health and metrics; a **full end-to-end run** (submit stores
+`run_id`, the poll request repeats itself with `postman.setNextRequest` until the
+run is final, then result and trace); **compare all architectures** (polls until
+the evaluation is stored); cancel; MCP; and error examples. Every request has
+tests and a saved example response. Variables: `base_url`, `api_key` (when API keys
+are on), `query`, `architecture`. CI runs it with `newman`.
+
+## MCP server
+
+The platform is also an MCP server, so Claude Desktop, an IDE or another agent can
+use it as a tool. Seven tools (`start_research`, `get_research_status`,
+`get_research_result`, `cancel_research`, `compare_architectures`, `get_comparison`,
+`list_architectures`) and two resources (`research://runs/{id}/report`,
+`research://runs/{id}/trace`). They call the REST API in-process, so validation,
+guardrails, idempotency and errors are identical.
+
+- **Streamable HTTP** at `http://localhost:8000/mcp`, behind the gateway layer (API
+  key, rate limits) with DNS-rebinding protection (`MCP_ALLOWED_HOSTS`).
+- **stdio** for clients that launch a process: `make mcp-stdio`. Claude Desktop
+  (`claude_desktop_config.json`), with the stack's database and worker running:
+
+```json
+{
+  "mcpServers": {
+    "deep-research": {
+      "command": "uv",
+      "args": ["--directory", "C:/path/to/deep-research-assessment", "run", "python", "-m", "app.mcp_server"],
+      "env": { "DATABASE_URL": "postgresql+asyncpg://research:research@localhost:5433/research" }
+    }
+  }
+}
+```
+
+The platform is also an MCP *client*: allowlisted MCP servers' tools can be offered
+to the ReAct agent (`MCP_SERVERS`, see "Models and tools").
 
 ## Viewing traces and metrics
 
@@ -175,7 +221,14 @@ All settings come from environment variables (or `.env`), validated at startup b
 | `JUDGE_PROVIDER` | `gemini` | Evaluation judge; use a different model family |
 | `SEARCH_PROVIDER` | `tavily` | `tavily`, `duckduckgo` or `fake` |
 | `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `TAVILY_API_KEY` | unset | Required only for the providers selected |
-| `API_KEYS` | unset (auth off) | JSON list of accepted `X-API-Key` values |
+| `API_KEYS` | unset (auth off) | JSON list of accepted `X-API-Key` values (REST and `/mcp`) |
+| `DEFAULT_ARCHITECTURE` | `plan_parallel` | Used when a request names none |
+| `COMPARISON_SEQUENTIAL` | `true` | `/compare` runs architectures one at a time (fair latency under rate limits) |
+| `GROQ_TOKENS_PER_MINUTE` | `7500` | Client-side token limiter per model; match your Groq tier |
+| `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT` | `true`, `http://localhost:4318` | Trace export (compose points at Jaeger) |
+| `TRACE_CAPTURE_CONTENT` | `false` | Prompt and answer previews on spans; keep off with real data |
+| `WORKER_METRICS_PORT` | `9464` | Worker `/metrics` |
+| `MCP_ALLOWED_HOSTS` | localhost variants | Host headers accepted at `/mcp` |
 | `LOG_JSON` | `true` | `false` for human-readable local logs |
 
 The API needs only a database. The worker checks the provider keys at startup and
@@ -233,6 +286,24 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint, type checks
 all tests against a Postgres service, and a gitleaks secret scan. It needs no API
 keys. Pre-commit runs ruff and gitleaks before every commit.
 
+## Future work
+
+What I'd do next, roughly in order of value:
+
+- **Run the full benchmark** across days of free-tier quota (`scripts/benchmark.py
+  --only N --append`) and add a second judge family to reduce single-judge bias.
+- **Progress streaming** with server-sent events instead of polling.
+- **Queue at scale:** the Postgres queue (`FOR UPDATE SKIP LOCKED`) is right for this
+  size; past a few hundred jobs a minute, Redis Streams or SQS with the same job
+  contract.
+- **Auth and tenancy:** per-user API keys or OAuth, runs scoped to an owner, and
+  per-tenant budgets and rate limits (the rate limiter is per process today).
+- **Resume from checkpoints:** LangGraph checkpointing in Postgres, so a run retried
+  after a crash continues from its last node instead of starting over.
+- **A shared source cache** across runs (fetched pages and extracted notes keyed by
+  URL and content hash), which cuts tokens for related questions.
+- **Human feedback** on reports, stored next to the judge's scores, to calibrate it.
+
 ## Documentation
 
 | Document | Contents |
@@ -242,6 +313,7 @@ keys. Pre-commit runs ruff and gitleaks before every commit.
 | [docs/clarifications.md](docs/clarifications.md) | Questions sent to the hiring team and their answers |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: components, lifecycle, gateways, router, guardrails, observability, MCP |
 | [docs/ARCHITECTURES.md](docs/ARCHITECTURES.md) | The three agent architectures, their LangGraph graphs and measured tradeoffs |
+| [docs/AI_USAGE.md](docs/AI_USAGE.md) | Where AI assistants helped, and what was reviewed, rejected or corrected |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | How comparisons are scored (measured metrics + bias-controlled pairwise judge) and the benchmark results |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records 001–010 |
 | [docs/PHASES.md](docs/PHASES.md) | Every phase (1–10) explained with diagrams |

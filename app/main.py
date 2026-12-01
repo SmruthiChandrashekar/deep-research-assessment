@@ -19,6 +19,7 @@ from app.core.logging import configure_logging
 from app.core.telemetry import API_SERVICE, instrument_api, setup_telemetry
 from app.db.session import create_engine, create_sessionmaker
 from app.gateway import install_gateway
+from app.mcp_server import mount_mcp
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        configure_logging(settings.log_level, json_output=settings.log_json)
+        configure_logging(settings.log_level, json_output=settings.log_json, stream=settings.log_stream)
         engine = create_engine(settings)
         app.state.engine = engine
         app.state.sessionmaker = create_sessionmaker(engine)
@@ -49,7 +50,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "api started", extra={"environment": settings.environment, "auth_enabled": settings.auth_enabled}
         )
         try:
-            yield
+            async with mcp.session_manager.run():  # the /mcp transport's task group
+                yield
         finally:
             await engine.dispose()
             log.info("api stopped")
@@ -66,5 +68,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(metrics.router)
     app.include_router(research.router)
+    mcp = mount_mcp(app, settings)  # MCP at /mcp, behind the same gateway layer
     instrument_api(app)  # last, so the server span wraps the gateway middleware
     return app

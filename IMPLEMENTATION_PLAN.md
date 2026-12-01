@@ -17,7 +17,7 @@
 | 7 Agent architectures (LangGraph) | Done | Three real graphs (A cycle, B `Send` fan-out, C critic loop) with shared synthesizer and citation validation; 208 tests; all three verified on real Groq + Tavily with 0 invented citations |
 | 8 Observability and monitoring | Done | One trace per run across API and worker in Jaeger (OTLP/HTTP), GenAI span attributes, Prometheus `/metrics` on both processes, monitoring profile with alerts and a Grafana dashboard; 214 tests; verified with a real run |
 | 9 Evaluation and comparison | Done | Measured metrics + pairwise judge (both orders, blind, other family), stored per run with rationale and winner; sequential comparisons and per-model quota fallback found by real runs; 228 tests; one real comparison measured (critique 90.0 beat react 51.3, consistent in both orders); full 10-query benchmark pending quota |
-| 10 Hardening, docs, Postman, MCP server, submission | Next | |
+| 10 Hardening, docs, Postman, MCP server, submission | Done | MCP server (HTTP + stdio), secret redaction, e2e suite + curl/PowerShell scripts + CI e2e job with newman, Postman with tests and examples; 247 tests, 89% coverage; fresh-copy check passes end to end |
 
 ---
 
@@ -476,7 +476,7 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 
 ---
 
-## Phase 10: Hardening, testing, documentation and submission
+## Phase 10: Hardening, testing, documentation and submission ✅
 
 **Goal:** A submission that feels production-ready and that a reviewer can run in 5 minutes.
 
@@ -514,6 +514,23 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 **Submission**
 - Private repo shared with RVAI Global (or a zip), the Postman collection, and a clean, readable commit history.
 - Final check: fresh clone on a clean machine → follow the README exactly → everything works.
+
+---
+
+**What was built:**
+- **Inbound MCP server** (`app/mcp_server.py`): FastMCP with 7 tools and 2 resources, streamable HTTP at `/mcp` inside the API (behind the gateway: API key, rate limits; DNS-rebinding protection via `MCP_ALLOWED_HOSTS`) and stdio (`make mcp-stdio`, logs to stderr). The tools call the REST API in-process, so validation, guardrails, idempotency and problem+json errors are shared; REST errors become MCP tool errors. `mcp_server_requests_total{tool,outcome}`.
+- **Secret redaction** (`app/guardrails/secrets.py`): output guardrail `secret_redaction` plus masking in every log message, field and traceback (provider SDK errors can echo headers).
+- **End-to-end:** `scripts/e2e.sh` and `scripts/e2e.ps1` (curl / PowerShell walkthrough: health, guardrail 422, submit, poll, report, trace, compare, metrics, MCP; retry on 429 with `Retry-After`), `tests/e2e/` (pytest against a running stack, excluded unless `-m e2e`), `make e2e`, and a CI `e2e` job that boots the real compose stack with fake providers and runs both plus the Postman collection through newman.
+- **Postman:** regenerated: 6 folders, 17 requests, every one with tests, 16 saved example responses captured from a live stack; self-repeating poll requests for runs and comparisons; MCP folder; collection-level `X-Request-ID` check; `api_key` variable via collection auth.
+- **Tests added:** graceful shutdown (stop claiming, finish in-flight work), worker entrypoint exit codes (0% → 94%), MCP over real JSON-RPC (tools, run, resource, errors, API key, Host check), secret redaction. Integration fixture now runs the app lifespan in its own task, as a server does.
+- **Docs:** README (5-minute quickstart with `make e2e`, Postman, MCP with a Claude Desktop config, more env vars, future work), `docs/AI_USAGE.md`, clarifications note.
+
+**Verified:**
+- 247 tests pass (+4 e2e), ruff and strict mypy clean; coverage 89% overall, agents 93%, llm 91%, evaluation 95%, worker 91% (after the entrypoint tests; it was 69%).
+- **Fresh-copy check:** the working tree's committable files (no `.env`, no `.venv`) copied to a new folder: `uv sync --frozen`, lint, types and all tests pass; `docker compose up` from that folder builds the image, migrates an empty database and starts in 18 s; `scripts/e2e.sh` passes all 14 checks, `pytest -m e2e` passes 4/4, the worker logged no errors, and Jaeger holds the run's trace (25 spans across both services).
+- Found while doing it: the e2e scripts hit the submit rate limit when run back to back (now retry after `Retry-After`); Windows PowerShell 5.1 wraps top-level JSON arrays (script unrolls them); the MCP metrics wrapper hid tool signatures from FastMCP (`functools.wraps`).
+
+**Left for the author before submission:** a Jaeger screenshot in the README (R20); the "What I reviewed myself" section of `docs/AI_USAGE.md`; the full ten-query benchmark over several days of free-tier quota.
 
 ---
 

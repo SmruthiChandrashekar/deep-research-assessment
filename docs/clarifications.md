@@ -42,6 +42,10 @@ Best regards,
 
 ## Answers
 
+Fill in any answers received. Where a question has no answer by submission, the
+assumption recorded for it in [ASSUMPTIONS.md](ASSUMPTIONS.md) stands, and the design
+note there says how cheaply it could be changed.
+
 | Q | Answer | Received | Change made |
 |---|--------|----------|-------------|
 | Q1 | _pending_ | | |

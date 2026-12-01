@@ -2,7 +2,7 @@ import asyncio
 import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.db import repositories as repo
 from app.db.models import Job
@@ -124,3 +124,28 @@ async def test_job_for_an_already_cancelled_run_is_a_no_op(sessions, worker):
         assert (await repo.runs.get(s, run_id)).status is RunStatus.CANCELLED
         steps = await repo.steps.list_for_run(s, uuid.UUID(str(run_id)))
     assert steps == []
+
+
+async def test_shutdown_stops_claiming_and_lets_in_flight_jobs_finish(sessions, worker):
+    """SIGTERM sets ``stop``: the worker finishes the job it holds, claims nothing
+    new, and exits (docs/adr/001-postgres-job-queue.md)."""
+    started, finished = asyncio.Event(), asyncio.Event()
+
+    async def slow_job(job):
+        started.set()
+        await asyncio.sleep(0.3)
+        finished.set()
+
+    worker.handlers[JobType.EVALUATE_COMPARISON] = slow_job
+    await enqueue(sessions)
+    stop = asyncio.Event()
+    loop = asyncio.create_task(worker.run_forever(stop))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    stop.set()
+    await enqueue(sessions)  # arrives after shutdown began: must stay queued
+    await asyncio.wait_for(loop, timeout=5)
+
+    assert finished.is_set()  # the in-flight job was not cut off
+    async with sessions() as s:
+        statuses = [j.status.value for j in (await s.execute(select(Job).order_by(Job.id))).scalars()]
+    assert statuses == ["done", "queued"]

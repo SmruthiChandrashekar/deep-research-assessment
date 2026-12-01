@@ -29,8 +29,15 @@ Say things in your own words; these are talking points, not lines to recite.
 2. Open http://localhost:8000/docs, Postman with the collection imported,
    Jaeger (http://localhost:16686), Grafana (http://localhost:3000), and Docker
    Desktop on **Containers**.
-3. Run one research job in advance (Postman → Submit query → Poll status) so a
-   finished run with a full trace is ready to show even if the network is slow.
+3. Run the end-to-end check, which also leaves a finished run and comparison to
+   show even if the network is slow:
+
+   ```powershell
+   ./scripts/dev.ps1 e2e
+   ```
+
+   Or in Postman: **2. Full end-to-end run** (submit, then the poll repeats
+   until done).
 4. Have open in your editor: `docs/PHASES.md`, `app/agents/plan_parallel.py`,
    `app/llm/gateway.py`, `app/orchestrator/orchestrator.py`.
 5. Fallback if the internet or a provider fails: stop, set the providers to
@@ -65,9 +72,11 @@ the synthesizer, so differences in quality come from the architecture."
 section below).
 
 **5. Close (30 s).**
-"Phases 1 to 8 are built and tested, 214 tests including real Postgres and a real
-MCP server. Each run is one trace in Jaeger across both processes, with metrics,
-a dashboard and alerts. Next is the LLM-judge comparison, already designed."
+"All ten phases are built: 247 tests plus an end-to-end suite that CI runs on the
+real Docker stack, 89% coverage. Each run is one trace in Jaeger across both
+processes, comparisons are scored by measured metrics plus a blind, both-orders
+judge from a different model family, and the platform is itself an MCP server.
+On the measured comparison, critique beat react 90 to 51. Next is the full benchmark."
 
 ---
 
@@ -125,6 +134,12 @@ run as one trace from the API request through the queue to every model call."
   synthesizer. "If B wins, it's because of the fan-out, not a better prompt."
 - Failure handling per architecture: A has a repeated-search guard and step cap;
   B tolerates failing workers; C records why it stopped revising.
+- How they're compared (`docs/EVALUATION.md`, `app/evaluation/`): measured
+  metrics (citation validity and density, source coverage, a grounding check of
+  8 sampled claims) plus a pairwise judge, run in both orders with names hidden;
+  disagreement counts as a tie. "Neither layer is trustworthy alone: on the
+  heat-pump comparison the judge gave critique 9.5 for grounding, but the
+  grounding check found 2 of its 8 sampled claims unsupported."
 
 ### 5. Live demo (4 min)
 
@@ -138,7 +153,8 @@ run as one trace from the API request through the queue to every model call."
 | 5b | Open the trace's `jaeger_url` in Jaeger | One trace, two services: the API request span, the `job.run_research` consumer span, overlapping worker spans, model calls down to the HTTP call to Groq |
 | 6 | **Get result** | Report sections with `[n]` citations; `citation_stats.invalid = 0`; cited sources; token usage |
 | 7 | **Error examples** | Unknown architecture 422, guardrail block 422 naming the guardrail, unknown run 404, all problem+json |
-| 8 | (optional) **Start comparison** | Three runs created, one per architecture |
+| 8 | (optional) **Start comparison**, then **Get comparison** | Three runs, one at a time; then per-run `overall_score`, `rank`, judge scores, grounding, `judge_prompt_version`, winner and a plain-language summary. Use one finished in advance: a real comparison takes several minutes |
+| 8b | (optional) Postman → **5. MCP**, or Claude Desktop with the README's config | The same research as MCP tools (`start_research`, `get_research_result`…), served at `/mcp` behind the same gateway |
 | 9 | (optional) Grafana → Deep Research Platform | Runs by architecture and status, run duration, model calls by provider, tokens and cost, fallbacks, breakers, guardrail actions |
 
 If a run is still going, show the pre-run one from "Before the call".
@@ -170,6 +186,17 @@ Each one: what happened, how it was found, what changed.
 6. **A refactor caught by a test.** A bulk find-and-replace meant for one setting
    also lowered two others. The critique test failed; I added a recorded "stop
    reason" to each critique decision, which showed the real cause in one query.
+7. **Comparisons on a free tier.** Running all three at once made them starve
+   each other until every run hit the deadline, so comparisons now run one at a
+   time (which also makes latencies comparable). A daily-quota 429 was being
+   retried as if transient; it now skips to the next model, breakers are per
+   model, and each chain tries the same provider's other model first. Economy
+   mode had dropped fallbacks, which failed plan_parallel; it keeps them now.
+8. **The fresh-clone check.** Copying only the committable files to a new folder
+   and running everything from scratch found three things: back-to-back e2e runs
+   hit the submit rate limit (the scripts now honour `Retry-After`), Windows
+   PowerShell 5.1 wraps top-level JSON arrays, and a metrics wrapper hid the MCP
+   tools' signatures (`functools.wraps`).
 
 ### 7. Tradeoffs and what's next (1 min)
 
@@ -180,14 +207,19 @@ Each one: what happened, how it was found, what changed.
 - **Per-process rate limits and breakers:** fine for one worker; Redis-backed at scale.
 - **Traces in OpenTelemetry, metrics in `prometheus_client`:** the OTel metrics
   SDK's Prometheus exporter is still pre-release; traces stay standard OTLP.
-- **Next:** Phase 9 adds the stored, bias-controlled LLM judge and a benchmark;
-  Phase 10 hardening and submission.
+- **Sequential comparisons:** slower overall, but runs don't compete for one
+  token budget and their latencies are comparable.
+- **MCP tools call the REST API in-process:** one implementation of validation,
+  guardrails, idempotency and errors for both, at the cost of a thin adapter.
+- **Next:** the full 10-query benchmark (waiting on free-tier quota), a second
+  judge family, progress over server-sent events, checkpoint resume.
 
 ### 8. Close (30 s)
 
 "The design is documented before the code, every decision has a reason on paper,
-and the system tells you exactly how each report was built. I'd be happy to go
-deeper into any part."
+the system tells you exactly how each report was built, and a reviewer can run
+all of it from a fresh clone in five minutes. I'd be happy to go deeper into any
+part."
 
 ---
 
@@ -195,16 +227,20 @@ deeper into any part."
 
 | | |
 |---|---|
-| Phases built | 1–8 of 10 |
-| Tests | 214 (unit + integration on Postgres, incl. a real MCP server) |
+| Phases built | 10 of 10 |
+| Tests | 247 (unit + integration on Postgres, incl. real MCP servers both ways) + 4 end-to-end; 89% coverage |
 | Architecture decision records | 10 |
 | Database tables | 10 |
-| API endpoints | 8 research + health and readiness |
+| API endpoints | 8 research + health, readiness, `/metrics`; MCP at `/mcp` (7 tools, 2 resources) |
 | Submit latency | about 50 ms (202 Accepted) |
 | Gateway defaults | 16 KB bodies, 30 req/min, 5 submits/min per client |
 | Run budget defaults | 12 steps, 15 searches, 40 model calls, 200k tokens, 600 s |
 | Worker | heartbeat 10 s, reaper after 60 s, 3 attempts with 10/20/40 s backoff |
 | Observability | one trace per run (38 spans on a real ReAct run), metrics on :8000 and :9464, 6 alert rules, 19-panel dashboard |
+| Score | 100 × (0.6 × judge + 0.4 × quality); judge = half rubric, half win rate |
+| Measured comparison | critique 90.0 vs react 51.3; judge agreed in both orders; rubric 9.4 vs 7.7 |
+| Fresh clone | builds, migrates and starts in 18 s; 14/14 curl checks, 4/4 e2e tests |
+| Postman | 6 folders, 17 requests with tests, 16 saved examples |
 
 ---
 
@@ -213,12 +249,17 @@ deeper into any part."
 - Traces and metrics are live: a run is one Jaeger trace, and Prometheus and
   Grafana run in the optional `monitoring` profile. Prompts and answers are kept
   out of spans unless `TRACE_CAPTURE_CONTENT=true`.
-- `/compare` runs all three architectures, but **scoring is Phase 9**; today it
-  closes with a placeholder summary.
+- Evaluation works end to end, but **one real comparison has been measured so
+  far** (heat pumps: critique 90.0, react 51.3; plan_parallel failed from an
+  economy-route bug that is now fixed). The 10-query benchmark is waiting on
+  free-tier quota (about 75,000 tokens per comparison). Say "one data point",
+  not "critique is best".
 - All three architectures finished on real providers (Groq free tier, Tavily)
   with zero invalid citations: A in 131 s, B in 489 s, C in 124 s. Free-tier
   rate limits make real runs take minutes; offline mode is fast and always
   works.
+- Still to do before submitting: a Jaeger screenshot in the README, your own
+  review section in `docs/AI_USAGE.md`, and the full benchmark.
 
 ---
 
@@ -257,13 +298,22 @@ open breakers, fallback rate, submit latency).
 
 **How do you control cost?**
 Per-run budgets (calls, tokens, searches, time), cheaper models for high-volume
-roles, economy mode near the end of a budget, search caching, and a token-per-minute
+roles, economy mode near the end of a budget (planner and critic move to the fast
+model, fallbacks kept), search caching, and a token-per-minute
 limiter for free tiers.
 
-**How is the LLM judge going to avoid bias?** (Phase 9)
-Different model family from the writers (enforced by the routing policy), both
-orders with names hidden, inconsistent verdicts become ties, and it's combined
-with deterministic metrics.
+**How does the LLM judge avoid bias?**
+Different model family from the writers (enforced by the routing policy at
+startup), both orders with names hidden, inconsistent verdicts become ties,
+temperature 0 and a versioned prompt (`judge-v1`, stored per evaluation). It's
+40% measured metrics, including a grounding check that caught what the judge
+missed. Its limit: one judge model; a two-family panel would be better.
+
+**How do you know one architecture is better?**
+From one query, I don't, and the docs say so: rubric differences under about 5
+points are noise. The benchmark runs ten queries across five categories and
+reports medians. What one comparison does show is the mechanism: critique's
+critic asked for follow-up research, which raised depth (9 vs 5.5).
 
 **What about prompt injection from web pages?**
 Pages are fenced as data, fake delimiter tags are stripped, tools are allowlisted
@@ -280,16 +330,28 @@ structure explicit and testable. LangChain gives maintained model integrations;
 routing, breakers and budgets stay ours because LangChain doesn't provide them.
 
 **What does MCP do here?**
-Allowlisted MCP servers can give agent A extra tools without code changes; their
-output is fenced like web text. Exposing the platform itself as an MCP server is
-planned for Phase 10.
+Both directions. Outbound: allowlisted MCP servers can give agent A extra tools
+without code changes; their output is fenced like web text. Inbound: the
+platform is an MCP server (`app/mcp_server.py`) with 7 tools and 2 resources, at
+`/mcp` behind the same gateway (API key, rate limits, Host check against DNS
+rebinding) or over stdio for Claude Desktop. The tools call the REST API
+in-process, so a REST error becomes an MCP tool error.
+
+**How do you keep secrets out of reports and logs?**
+Keys live only in `.env` (gitleaks in pre-commit and CI). A web page or a model
+can still copy a key into a report, and provider SDK errors can echo headers, so
+the `secret_redaction` output guardrail and the JSON log formatter mask
+credential-shaped strings (Groq, OpenAI, Gemini, Tavily, GitHub, AWS, bearer
+tokens, private keys).
 
 **How did you use AI tools?**
 The brief allows them. I used an AI coding assistant for implementation, and made
 the design decisions, reviewed the output, and verified it with tests and real
-runs. The stories above are things that review and testing caught.
+runs. The stories above are things that review and testing caught;
+`docs/AI_USAGE.md` lists where it was used and what was corrected.
 
 **What would you do with another week?**
-Finish the evaluation and benchmark, an end-to-end CI
-test, live progress over server-sent events, and checkpoint-based resume so a
-retried run continues from its last graph node.
+Run the full benchmark and add a second judge family, live progress over
+server-sent events, checkpoint-based resume so a retried run continues from its
+last graph node, per-user keys with per-tenant budgets, and a shared source
+cache across runs.

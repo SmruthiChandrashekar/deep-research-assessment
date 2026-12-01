@@ -8,6 +8,7 @@ rvai/
 ├─ app/                  the service (API + worker share this package)
 │  ├─ main.py            FastAPI app factory
 │  ├─ runtime.py         per-process research runtime (models, tools)
+│  ├─ mcp_server.py      the platform as an MCP server (/mcp and stdio)
 │  ├─ api/               HTTP routes, error format, dependencies
 │  ├─ gateway/           API gateway middleware (request ID, limits, auth)
 │  ├─ schemas/           request/response models
@@ -19,11 +20,12 @@ rvai/
 │  ├─ orchestrator/      runs one research run start to finish
 │  ├─ worker/            job queue, worker loop, reaper
 │  ├─ agents/            the three LangGraph architectures + shared parts
+│  ├─ evaluation/        scoring comparisons: metrics, grounding, pairwise judge
 │  ├─ llm/               AI gateway: routing, fallback, breakers, fake model
 │  └─ tools/             search, fetch, evidence notes, MCP, tool registry
 ├─ migrations/           Alembic (database schema versions)
-├─ tests/                unit/ (no database) and integration/ (Postgres)
-├─ scripts/              seed, tool smoke test, Windows task runner
+├─ tests/                unit/ (no database), integration/ (Postgres), e2e/ (running stack)
+├─ scripts/              seed, tool smoke test, benchmark, end-to-end, Windows task runner
 ├─ postman/              Postman collection for every endpoint
 ├─ monitoring/           Prometheus config, alert rules, Grafana dashboard
 ├─ docs/                 requirements, design, ADRs, guides
@@ -31,7 +33,8 @@ rvai/
 ```
 
 **Dependency direction:** `api → services → db/repositories`;
-`worker → orchestrator → agents → (llm, tools) → db/repositories`.
+`worker → orchestrator → agents → (llm, tools) → db/repositories`;
+`worker → evaluation → (llm, db)`.
 Agents never import FastAPI; routes never call a model.
 
 ---
@@ -40,9 +43,9 @@ Agents never import FastAPI; routes never call a model.
 
 | File | What it is |
 |------|------------|
-| `README.md` | Front page: what the project is, quickstart, API table, configuration, models and tools, development tasks, links to every doc |
+| `README.md` | Front page: what the project is, 5-minute quickstart (`make e2e`), API table, Postman, MCP with a Claude Desktop config, configuration, models and tools, development tasks, future work, links to every doc |
 | `IMPLEMENTATION_PLAN.md` | The 10-phase plan with progress table, rubric mapping, and per-phase build notes and decisions |
-| `pyproject.toml` | Project metadata, dependencies (FastAPI, SQLAlchemy, LangGraph, LangChain integrations, trafilatura, ddgs…), dev tools, and ruff / mypy / pytest configuration |
+| `pyproject.toml` | Project metadata, dependencies (FastAPI, SQLAlchemy, LangGraph, LangChain integrations, trafilatura, ddgs…), dev tools, and ruff / mypy / pytest configuration (markers `integration` and `e2e`; e2e is excluded unless `-m e2e`) |
 | `uv.lock` | Exact locked versions of every dependency, for reproducible installs |
 | `.python-version` | Pins Python 3.12 for `uv` |
 | `.env.example` | Every setting with a comment: database, providers and keys, model names, rate and token limits, retries, breakers, search and fetch limits, MCP, worker and research defaults. Copy to `.env` |
@@ -50,10 +53,10 @@ Agents never import FastAPI; routes never call a model.
 | `.dockerignore` | Keeps `.env`, `.git`, tests and docs out of the Docker build context |
 | `Dockerfile` | One image for API, worker and migrations: Python 3.12 slim, `uv sync --frozen`, non-root user |
 | `docker-compose.yml` | The local stack: `db` (Postgres, host port 5433), `migrate` (runs once), `api` (:8000), `worker` (metrics on :9464), `jaeger` (UI :16686, OTLP/HTTP :4318). `--profile monitoring` adds `prometheus` (:9090) and `grafana` (:3000). Defaults to fake providers when there is no `.env` |
-| `Makefile` | Task shortcuts: `up`, `down`, `logs`, `api`, `worker`, `migrate`, `migration`, `seed`, `smoke`, `lint`, `format`, `typecheck`, `test`, `test-integration`, `check` |
+| `Makefile` | Task shortcuts: `up`, `down`, `logs`, `api`, `worker`, `migrate`, `migration`, `seed`, `smoke`, `lint`, `format`, `typecheck`, `test`, `test-integration`, `check`, `e2e` (curl script, then `pytest -m e2e`, against the running stack), `mcp-stdio` |
 | `alembic.ini` | Alembic configuration; the database URL comes from settings, never this file; ruff formats new migrations |
 | `.pre-commit-config.yaml` | Hooks before each commit: whitespace fixes, YAML/TOML checks, private-key detection, ruff, gitleaks |
-| `.github/workflows/ci.yml` | CI on every push: lint, format check, strict mypy, all tests against a Postgres service, gitleaks secret scan. No API keys needed |
+| `.github/workflows/ci.yml` | CI on every push: lint, format check, strict mypy, all tests against a Postgres service, gitleaks secret scan, and an `e2e` job that boots the real compose stack with fake providers and runs `scripts/e2e.sh`, `pytest -m e2e` and the Postman collection through newman. No API keys needed |
 
 ---
 
@@ -62,7 +65,8 @@ Agents never import FastAPI; routes never call a model.
 | File | What it does |
 |------|--------------|
 | `app/__init__.py` | Marks the package |
-| `app/main.py` | `create_app(settings)`: builds the FastAPI app, opens the database engine in the lifespan, sets up tracing (`setup_telemetry`), installs error handlers and gateway middleware, mounts the health, metrics and research routers, and instruments FastAPI last so the server span wraps everything. Run with `uvicorn app.main:create_app --factory` |
+| `app/main.py` | `create_app(settings)`: builds the FastAPI app, opens the database engine in the lifespan, sets up tracing (`setup_telemetry`), installs error handlers and gateway middleware, mounts the health, metrics and research routers and the MCP server at `/mcp` (its session manager runs in the lifespan), and instruments FastAPI last so the server span wraps everything. Run with `uvicorn app.main:create_app --factory` |
+| `app/mcp_server.py` | The platform as an MCP server (FastMCP): 7 tools (`list_architectures`, `start_research`, `get_research_status`, `get_research_result`, `cancel_research`, `compare_architectures`, `get_comparison`) and 2 resources (`research://runs/{run_id}/report` and `/trace`). `mount_mcp()` serves streamable HTTP at `/mcp` behind the gateway, with DNS-rebinding protection (`MCP_ALLOWED_HOSTS`); `python -m app.mcp_server` serves stdio with logs on stderr. Tools call the REST API in-process through an httpx ASGI client, so REST errors become MCP tool errors; calls are counted in `mcp_server_requests_total` |
 | `app/runtime.py` | `ResearchRuntime`: what a worker process shares between runs (AI gateway, HTTP client, search service, fetcher, MCP providers). `build()` from settings, `start()` connects MCP servers, `for_run()` returns a run's own model gateway and tools |
 
 ---
@@ -103,16 +107,16 @@ Agents never import FastAPI; routes never call a model.
 |------|--------------|
 | `services/__init__.py` | Marks the package |
 | `services/research.py` | `submit()` (query + run + guardrail flags + job in the caller's transaction, idempotency), `progress()` (counts for `/status`), `result()`, `trace()` (step tree), `cancel()` |
-| `services/comparisons.py` | `create()` (one run and job per architecture), `get()`, `start_evaluation_if_ready()` (row-locked so only the last finishing run queues the evaluation), `evaluate_placeholder()` (closes the comparison until Phase 9) |
+| `services/comparisons.py` | `create()` (one run per architecture; with `COMPARISON_SEQUENTIAL=true`, the default, only the first gets a job), `get()`, `advance()` (called whenever a run ends, under a row lock: queues the next waiting run, or the `evaluate_comparison` job once every run has ended, continuing the comparison's trace) |
 
 ## `app/core/`: settings, logging, tracing and metrics
 
 | File | What it does |
 |------|--------------|
 | `core/__init__.py` | Marks the package |
-| `core/config.py` | `Settings` (pydantic-settings): every environment variable with types and limits; blank keys count as missing; `missing_provider_keys()` for the worker's startup check; `get_settings()` cached |
+| `core/config.py` | `Settings` (pydantic-settings): every environment variable with types and limits; blank keys count as missing; `missing_provider_keys()` for the worker's startup check; `LOG_STREAM` (stderr for the stdio MCP server) and `MCP_ALLOWED_HOSTS`; `get_settings()` cached |
 | `core/context.py` | Context variables for `request_id` and `run_id`, so they reach every log line without being passed around |
-| `core/logging.py` | `JsonFormatter`: one JSON object per log line with timestamp, level, message, request and run IDs, trace and span IDs, and any extra fields; `configure_logging()` |
+| `core/logging.py` | `JsonFormatter`: one JSON object per log line with timestamp, level, message, request and run IDs, trace and span IDs, and any extra fields, with secrets masked in messages, fields and tracebacks; `configure_logging()` |
 | `core/telemetry.py` | OpenTelemetry setup: one `TracerProvider` per process (`deep-research-api` or `deep-research-worker`), OTLP/HTTP exporter (Jaeger in compose), httpx client spans, FastAPI server spans except probes and `/metrics`; `span_attributes()` turns step input and output into attributes, with prompts and answers only when `TRACE_CAPTURE_CONTENT=true` |
 | `core/metrics.py` | The Prometheus catalogue in one place: request latency, queue depth and wait, runs by architecture, status and error code, run duration, model calls, latency, tokens, cost, fallbacks, rate-limit waits, breaker state, searches, MCP calls, guardrail actions. Labels are low-cardinality |
 
@@ -151,14 +155,15 @@ Agents never import FastAPI; routes never call a model.
 | `guardrails/base.py` | The guardrail contract (`Stage`, `Action`: allow/flag/redact/block, `GuardrailResult`) and `GuardrailPipeline` (runs a stage in order, applies redactions, stops at a block) |
 | `guardrails/input.py` | `QueryHygiene` (blocks empty, too long, control characters, no words) and `PromptInjectionHeuristic` (flags "ignore previous instructions", role changes, delimiter tags, secret requests, encoded blobs) |
 | `guardrails/runtime.py` | `fence_source()` wraps web and MCP text in `<source>` tags after stripping fake tags; `SOURCE_RULE` tells models that fenced text is data |
-| `guardrails/output.py` | `ReportSchema` (the report must parse and have non-empty sections); runs on every report before saving |
+| `guardrails/output.py` | `ReportSchema` (the report must parse and have non-empty sections) and `SecretRedaction` (`secret_redaction`: masks credential-shaped strings in the report); runs on every report before saving |
+| `guardrails/secrets.py` | `SECRET_PATTERNS` (Groq, OpenAI/OpenRouter/Anthropic, Gemini, Tavily, GitHub, AWS, Slack, bearer tokens, private keys), `redact_text()` and `redact()` (walks nested values); used by the output guardrail and the log formatter |
 
 ## `app/orchestrator/`: runs one research run
 
 | File | What it does |
 |------|--------------|
 | `orchestrator/__init__.py` | Marks the package |
-| `orchestrator/orchestrator.py` | `RunOrchestrator.execute()`: start the run (or recover it), build the run context, run the graph under the deadline with a cancel watcher, map failures to codes (`deadline_exceeded`, `provider_unavailable`, `all_workers_failed`, `guardrail_blocked`, `internal_error`), run output guardrails and citation validation, save the report, mark cited sources, set `done`, trigger comparison evaluation. The output checks are a `guardrail.output` step next to `research.run`; the outcome goes to `research_runs_total` and `research_run_duration_seconds`, and `research.status` / `research.error_code` go on the job span |
+| `orchestrator/orchestrator.py` | `RunOrchestrator.execute()`: start the run (or recover it), build the run context, run the graph under the deadline with a cancel watcher, map failures to codes (`deadline_exceeded`, `provider_unavailable`, `all_workers_failed`, `guardrail_blocked`, `internal_error`), run output guardrails and citation validation, save the report, mark cited sources, set `done`, and advance the run's comparison (next run or evaluation). The output checks are a `guardrail.output` step next to `research.run`; the outcome goes to `research_runs_total` and `research_run_duration_seconds`, and `research.status` / `research.error_code` go on the job span |
 | `orchestrator/collaborators.py` | Stand-ins used when no runtime is configured (unit tests): a model gateway and tools that fail loudly if called |
 
 ## `app/worker/`: the background worker
@@ -168,7 +173,7 @@ Agents never import FastAPI; routes never call a model.
 | `worker/__init__.py` | Marks the package |
 | `worker/main.py` | Entrypoint (`python -m app.worker.main`): check keys, wait for the database, set up tracing, serve `/metrics` on `WORKER_METRICS_PORT` (9464), build the runtime (exit code 4 if the routing policy is invalid), run until SIGTERM, flush spans on exit |
 | `worker/queue.py` | The Postgres queue in SQL: `claim()` (`FOR UPDATE SKIP LOCKED`), `heartbeat()`, `complete()`, `retry_or_fail()` (exponential backoff), `reap_stale()`; a claimed job carries how long it waited |
-| `worker/worker.py` | `Worker`: `run_once()`/`drain()` for tests, `process()` (opens a `job.<type>` CONSUMER span from the job's `traceparent`, records queue wait, heartbeat, handler, complete or retry), handlers for research and evaluation jobs, `reap_once()` (requeue or fail runs of dead workers), `run_forever()` with bounded concurrency and graceful shutdown |
+| `worker/worker.py` | `Worker`: `run_once()`/`drain()` for tests, `process()` (opens a `job.<type>` CONSUMER span from the job's `traceparent`, records queue wait, heartbeat, handler, complete or retry), handlers for research jobs and `evaluate_comparison` jobs (`app/evaluation/evaluator.py`), `reap_once()` (requeue or fail runs of dead workers), `run_forever()` with bounded concurrency and graceful shutdown |
 
 ## `app/agents/`: the three architectures
 
@@ -185,17 +190,29 @@ Agents never import FastAPI; routes never call a model.
 | `agents/citations.py` | `validate_citations()`: removes `[n]` markers that point to sources the run never retrieved, rebuilds the citation list, counts valid, invalid and uncited paragraphs |
 | `agents/recorder.py` | `RunRecorder`: records each step as a database row and an OpenTelemetry span; `step()` context manager, `begin()`/`end()` for callbacks, parent tracking via a context variable, retry-safe numbering, truncation, `save_plan()`. Step input and output also become `research.input.*` / `research.output.*` span attributes, and runtime guardrail steps are counted |
 
+## `app/evaluation/`: scoring a comparison
+
+| File | What it does |
+|------|--------------|
+| `evaluation/__init__.py` | Package overview: two layers (measured metrics and a pairwise judge), combined by `scoring.py`, run by `evaluator.py` |
+| `evaluation/metrics.py` | `RunEvidence` and `SourceEvidence` (what a run stored), `claims()` and `sample_claims()` (up to 8 cited sentences, seeded by the run id), `measured()` (citation validity and density, source coverage with full credit at `COVERAGE_TARGET` = 5, distinct domains, efficiency), `quality_score()` (mean of validity, density, coverage, grounding; grounding left out if unchecked) |
+| `evaluation/judge.py` | `check_grounding()` (one judge call per run labels each sampled claim supported, partial or unsupported against the cited sources' stored text) and `judge_pair()` (rubric and preference, both orders, blind A/B; disagreeing orders become a tie flagged as position bias) |
+| `evaluation/scoring.py` | `judge_component()` (0.5 × rubric scaled to 0–1 + 0.5 × win rate), `score_runs()` (overall = 100 × (0.6 × judge + 0.4 × quality), or 100 × quality without a judge; failed runs 0 and last; ties go to fewer tokens), `summarize()` (plain-language summary) |
+| `evaluation/evaluator.py` | `evaluate_comparison()`: load the runs (short transaction), evaluate with no transaction open while models are called, store one `evaluations` row per run plus winner and summary under a row lock (a retry replaces earlier rows). `SpanRecorder` makes judge calls spans in the comparison's trace; a judge outage still completes on measured metrics |
+| `evaluation/prompts.py` | The rubric, the pairwise and grounding prompts, and `JUDGE_PROMPT_VERSION` (`judge-v1`, stored with each evaluation) |
+| `evaluation/schemas.py` | Strict judge output schemas: `DimensionScores`, `PairVerdict`, `ClaimLabel`, `GroundingVerdict` |
+
 ## `app/llm/`: the AI gateway
 
 | File | What it does |
 |------|--------------|
 | `llm/__init__.py` | Marks the package |
-| `llm/routing.py` | `ModelRole` (planner, worker, notes, critic, synthesizer, judge), `ModelTarget`, `RoutingPolicy` (ordered targets per role, economy routes, refuses a judge sharing the writers' family), `default_policy()` |
-| `llm/models.py` | `policy_from_settings()` (primary provider, keyed fallbacks never in the judge's family, judge chain), `model_family()` (family from the model name), `ModelFactory` (builds ChatGroq / ChatGoogleGenerativeAI / ChatOpenAI-for-OpenRouter / fake, with request rate limiters, SDK retries off) |
+| `llm/routing.py` | `ModelRole` (planner, worker, notes, critic, synthesizer, judge), `ModelTarget`, `ModelTarget.key` (`provider:model`, the circuit-breaker key), `RoutingPolicy` (ordered targets per role; skips open breakers by provider or by model; economy routes move planner and critic to the fast chain and keep every fallback; refuses a judge sharing the writers' family), `default_policy()` |
+| `llm/models.py` | `policy_from_settings()` (primary provider, then that provider's other model (20b ↔ 120b), then keyed fallbacks never in the judge's family; judge chain), `model_family()` (family from the model name), `ModelFactory` (builds ChatGroq / ChatGoogleGenerativeAI / ChatOpenAI-for-OpenRouter / fake, with request rate limiters, SDK retries off) |
 | `llm/gateway.py` | `AIGateway` (process-wide: policy, factory, breakers, token limiters, structured-output method per provider) and `RunModelGateway` (per run: `chat_model()`, `chat()`, `structured()` with one repair retry); builds the retry → fallback chain. Breaker changes are logged and published as `circuit_breaker_state`; token-limiter waits become `token_limiter.wait` span events and `llm_rate_limit_wait_seconds` |
 | `llm/callbacks.py` | `RecordingCallbackHandler`: enforces the budget before each call, records every model and tool call as a step with model, tokens and cost (`gen_ai.*` attributes, previews only with content capture on), updates model and MCP metrics, feeds the circuit breakers |
-| `llm/errors.py` | `is_retryable()` (429, timeouts, 5xx, `tool_use_failed`), `is_provider_unusable()` (401/403/404, and 413 when a request is larger than the provider accepts at all; these skip to the next provider instead of retrying), `ProviderUnavailable`, `TransientProviderError` |
-| `llm/circuit_breaker.py` | `CircuitBreaker` (closed → open after N failures → half-open probe) and `BreakerRegistry` (one per provider) |
+| `llm/errors.py` | `is_retryable()` (429, timeouts, 5xx, `tool_use_failed`), `is_provider_unusable()` (401/403/404, 413 when a request is larger than the provider accepts at all, and daily-quota 429s via `is_daily_quota()`; these skip to the next target instead of retrying), `ProviderUnavailable`, `TransientProviderError` |
+| `llm/circuit_breaker.py` | `CircuitBreaker` (closed → open after N failures → half-open probe) and `BreakerRegistry` (one per key: `provider:model` for models, `search:<provider>` for search) |
 | `llm/token_limiter.py` | `TokenRateLimiter`: waits to stay under a model's tokens-per-minute limit (Groq free tier, kept per model); `estimate_tokens()` counts what is actually sent (message text and tool calls, not metadata) plus an output allowance |
 | `llm/schemas.py` | `StrictModel`: base for model-filled schemas; unknown fields are errors, so an echoed schema triggers a repair instead of parsing as empty |
 | `llm/fake.py` | `FakeChatModel`: deterministic offline model with tool calling, schema-valid structured answers quoting the prompt's sources, and switches to simulate failures |
@@ -207,7 +224,7 @@ Agents never import FastAPI; routes never call a model.
 |------|--------------|
 | `tools/__init__.py` | Marks the package |
 | `tools/base.py` | MCP-shaped tool contract (`ToolSpec`, `ToolResult`, `ToolProvider`) and `ToolRegistry` (merges providers, enforces per-architecture allowlists, exposes LangChain tools) |
-| `tools/research_tools.py` | `RunTools`, one per run: `search()` (reserve budget, search, store and number sources), `read()` (fetch, skip thin pages, extract verified notes), `notes_for()`, `sources()`, `langchain_tools()` (web_search, read_source, finish, plus MCP tools when allowed) |
+| `tools/research_tools.py` | `RunTools`, one per run: `search()` (reserve budget, search, store and number sources), `read()` (fetch, skip thin pages, extract verified notes; stores the same `NOTES_MAX_CHARS_PER_SOURCE` characters the notes model read, for the grounding check), `notes_for()`, `sources()`, `langchain_tools()` (web_search, read_source, finish, plus MCP tools when allowed) |
 | `tools/search.py` | `TavilySearch`, `DuckDuckGoSearch`, `FakeSearch`, and `SearchService` (fallback chain, breakers, cache; outcomes counted in `search_requests_total`); `build_search_service()` |
 | `tools/fetch.py` | `assert_public_url()` (SSRF guard), `Fetcher` (manual redirects, size and time caps, content-type check, trafilatura extraction), `FakeFetcher` |
 | `tools/notes.py` | `EvidenceNote(s)`, `extract_notes()` (fenced prompt to the notes model), `quote_in_text()` (verbatim-quote check) |
@@ -228,7 +245,10 @@ Agents never import FastAPI; routes never call a model.
 
 | File | What it does |
 |------|--------------|
-| `scripts/dev.ps1` | Windows twin of the Makefile: `./scripts/dev.ps1 up`, `check`, `smoke "question"`… |
+| `scripts/dev.ps1` | Windows twin of the Makefile: `./scripts/dev.ps1 up`, `check`, `e2e`, `mcp-stdio`, `smoke "question"`… |
+| `scripts/e2e.sh` | End-to-end check of a running stack with curl: health, guardrail 422, submit, poll, report, trace, compare, metrics, MCP; waits for `Retry-After` on 429. `BASE_URL` and `API_KEY` optional |
+| `scripts/e2e.ps1` | The same walkthrough in PowerShell (works on Windows PowerShell 5.1) |
+| `scripts/benchmark.py` | Runs 10 queries (2 per category) through `/research/compare`, waits for each evaluation, writes per-architecture medians into `docs/EVALUATION.md` and raw results to `docs/benchmark_results.json`; `--limit`, `--only`, `--append`, `--dry-run` |
 | `scripts/seed.py` | Inserts one finished demo run (plan, steps, sources, report) marked "[demo]", through the real repositories and recorder |
 | `scripts/tool_smoke.py` | Runs the real tool chain once with your providers: search, read two sources, verified notes, one structured model call; prints everything |
 
@@ -236,7 +256,7 @@ Agents never import FastAPI; routes never call a model.
 
 | File | What it does |
 |------|--------------|
-| `postman/deep-research.postman_collection.json` | Every endpoint, grouped: health, research run (submit stores `run_id`; poll repeats until done), compare, and error examples. Variables: `base_url`, `query`, `architecture` |
+| `postman/deep-research.postman_collection.json` | 6 folders (health and metrics, full end-to-end run, compare, cancel, MCP, errors), 17 requests each with tests, 16 saved example responses, polls that repeat until done, an `X-Request-ID` check on every response. Variables: `base_url`, `api_key` (collection auth), `query`, `architecture`, `run_id`, `comparison_id`, `cancel_run_id` |
 
 ---
 
@@ -244,6 +264,7 @@ Agents never import FastAPI; routes never call a model.
 
 Unit tests need no database; integration tests use a separate `research_test`
 database that is created and migrated automatically and truncated before each test.
+End-to-end tests (`tests/e2e/`) need a running stack and run only with `-m e2e`.
 
 | File | What it tests |
 |------|---------------|
@@ -254,6 +275,7 @@ database that is created and migrated automatically and truncated before each te
 | `tests/unit/test_budget.py` | Budget limits, limit types, reserved searches, grace for synthesis |
 | `tests/unit/test_circuit_breaker.py` | Breaker states and the registry |
 | `tests/unit/test_config.py` | Settings validation, blank keys, secret hiding, JSON list parsing |
+| `tests/unit/test_evaluation.py` | Claim extraction and seeded sampling, measured metrics, quality without grounding, inconsistent verdicts as ties, ranking (failed runs last), judge-less scoring and summary |
 | `tests/unit/test_gateway.py` | Request IDs, body limits (including chunked), auth, rate limits, 500 problems |
 | `tests/unit/test_graphs_and_citations.py` | Citation validation, each graph's documented shape, routing functions |
 | `tests/unit/test_guardrails.py` | Guardrail pipeline: redaction, blocking, stages |
@@ -261,18 +283,23 @@ database that is created and migrated automatically and truncated before each te
 | `tests/unit/test_input_guardrails.py` | Query hygiene and injection flagging |
 | `tests/unit/test_logging.py` | JSON log fields and context |
 | `tests/unit/test_report.py` | Report model and Markdown rendering |
-| `tests/unit/test_routing.py` | Routing policy rules |
+| `tests/unit/test_routing.py` | Routing policy rules: fallback order, open breakers per provider or per model, economy routes, judge independence |
 | `tests/unit/test_run_state.py` | Legal and illegal status transitions |
 | `tests/unit/test_search_fetch_notes.py` | Tavily mapping, search fallback and cache, SSRF blocking, redirects, extraction, truncation, fencing, quote checks, schema examples |
 | `tests/unit/test_telemetry.py` | Span attributes keep numbers and labels but not content; breaker changes reach the gauge; request metrics use the route template |
+| `tests/unit/test_secret_redaction.py` | Known key formats masked, ordinary text untouched, nested values, a key copied into a report, the output pipeline, log lines |
 | `tests/unit/test_tool_registry.py` | Tool registry, allowlist, duplicates |
 | `tests/unit/test_urls.py` | URL normalization |
-| `tests/integration/conftest.py` | Test database setup, app settings, HTTP client over ASGI, offline runtime, worker |
+| `tests/unit/test_worker_main.py` | Worker entrypoint: exit 2 without keys, 3 without a database, 4 on an invalid routing policy, clean start and stop with metrics, Ctrl+C exits 0 |
+| `tests/e2e/test_live_stack.py` | Against a running stack (`E2E_BASE_URL`): submit, poll, result and trace; a judged comparison; problem+json errors; metrics and MCP |
+| `tests/integration/conftest.py` | Test database setup, app settings, HTTP client over ASGI (the app lifespan runs in its own task, as under a server, which the MCP task group needs), offline runtime, worker |
 | `tests/integration/test_api.py` | Every endpoint's success and error responses |
 | `tests/integration/test_architectures.py` | Each architecture's control flow on the offline providers; budget-limited runs |
+| `tests/integration/test_comparison_evaluation.py` | A consistent judge decides the winner (judge calls traced); position bias cancelled by swapping orders; an unavailable judge still completes on measured metrics; sequential runs skip cancelled ones |
 | `tests/integration/test_end_to_end.py` | Submit → worker → result → trace for all three; compare; cancel; deadline; graph errors |
 | `tests/integration/test_mcp.py` | MCP tools against a real stdio server: discovery, calls, fencing, allowlist |
 | `tests/integration/test_observability.py` | One run is one connected trace from the API span to the worker's spans; a failed run marks its job span as an error; `/metrics` exposes the catalogue |
+| `tests/integration/test_mcp_server.py` | The inbound MCP server over real JSON-RPC: tools listed with descriptions, a research run through MCP, REST errors as tool errors, the gateway's API key, untrusted Host headers rejected |
 | `tests/integration/test_migrations.py` | Upgrade/downgrade round trip and no model drift |
 | `tests/integration/test_ready_with_database.py` | `/ready` returns 200 with a real database |
 | `tests/integration/test_recorder.py` | Step nesting in parallel branches, errors, running state, retries, truncation |
@@ -303,8 +330,11 @@ Used by `docker compose --profile monitoring up -d`.
 |------|------------|
 | `docs/REQUIREMENTS.md` | Requirements with IDs, acceptance criteria, owning phase and status |
 | `docs/ASSUMPTIONS.md` | Ambiguities and the assumption made for each |
+| `docs/AI_USAGE.md` | Where AI assistants were used, how their output was reviewed and verified, and what was corrected |
 | `docs/clarifications.md` | Questions sent to the hiring team and their answers |
 | `docs/ARCHITECTURE.md` | System design: components, lifecycle, gateways, router, guardrails, observability, data model, API contract, failure modes, scaling, MCP |
+| `docs/EVALUATION.md` | How comparisons are scored (measured metrics, grounding, pairwise judge, score formula, limits), the benchmark table written by `scripts/benchmark.py`, and what the measured comparison shows |
+| `docs/benchmark_results.json` | Raw benchmark results (every comparison, run and evaluation), written by `scripts/benchmark.py` |
 | `docs/ARCHITECTURES.md` | The three agent architectures, their graphs and expected tradeoffs |
 | `docs/PHASES.md` | Every phase explained, with diagrams |
 | `docs/WORKFLOW.md` | One request end to end, file by file |

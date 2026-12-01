@@ -8,7 +8,8 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet('help', 'install', 'up', 'down', 'logs', 'ps', 'api', 'worker', 'migrate', 'migration',
-                 'seed', 'smoke', 'lint', 'format', 'typecheck', 'test', 'test-integration', 'check')]
+                 'seed', 'smoke', 'lint', 'format', 'typecheck', 'test', 'test-integration', 'check',
+                 'e2e', 'mcp-stdio')]
     [string]$Task = 'help',
     # Message for 'migration' or the question for 'smoke', e.g. ./scripts/dev.ps1 smoke "heat pumps"
     [Parameter(Position = 1)]
@@ -45,6 +46,8 @@ switch ($Task) {
     'typecheck'        { Invoke-Step 'uv run mypy' }
     'test'             { Invoke-Step 'uv run pytest -m "not integration"' }
     'test-integration' { Invoke-Step 'uv run pytest -m integration' }
+    'e2e'              { Invoke-Step './scripts/e2e.ps1'; Invoke-Step 'uv run pytest -m e2e' }
+    'mcp-stdio'        { Invoke-Step 'uv run python -m app.mcp_server' }
     'check'            {
         Invoke-Step 'uv run ruff check .'
         Invoke-Step 'uv run ruff format --check .'

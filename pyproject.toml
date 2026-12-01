@@ -83,13 +83,15 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra --strict-markers"
+# e2e tests hit a running stack (and its providers); run them on purpose: pytest -m e2e
+addopts = "-ra --strict-markers -m 'not e2e'"
 filterwarnings = [
     # trafilatura imports urllib3 SOCKS support we never use
     "ignore:SOCKS support in urllib3:urllib3.exceptions.DependencyWarning",
 ]
 markers = [
     "integration: needs a running PostgreSQL (set DATABASE_URL); skipped when unavailable",
+    "e2e: needs a running stack (docker compose up) at E2E_BASE_URL; excluded unless -m e2e",
 ]
 
 [tool.coverage.run]

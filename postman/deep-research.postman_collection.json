@@ -1,133 +1,1261 @@
 {
   "info": {
     "name": "Deep Research Platform",
-    "description": "Every endpoint of the deep research API. Run 'Submit query' first: its test script stores run_id, which the other run requests use. 'Poll status' repeats itself until the run finishes when you use the Collection Runner. Errors are application/problem+json; every response has X-Request-ID.",
+    "description": "Agentic deep research API. Run the folders top to bottom (Runner or `newman run`); requests store run_id and comparison_id, and the polling requests repeat until the run or comparison is final. Set base_url (default http://localhost:8000); if API keys are enabled, set api_key.\n\nExample responses were captured from a local stack with the offline fake providers.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      {
+        "key": "key",
+        "value": "X-API-Key",
+        "type": "string"
+      },
+      {
+        "key": "value",
+        "value": "{{api_key}}",
+        "type": "string"
+      },
+      {
+        "key": "in",
+        "value": "header",
+        "type": "string"
+      }
+    ]
+  },
   "variable": [
-    { "key": "base_url", "value": "http://localhost:8000" },
-    { "key": "query", "value": "How do heat pumps perform in cold climates?" },
-    { "key": "architecture", "value": "plan_parallel" },
-    { "key": "run_id", "value": "" },
-    { "key": "comparison_id", "value": "" }
+    {
+      "key": "base_url",
+      "value": "http://localhost:8000"
+    },
+    {
+      "key": "api_key",
+      "value": ""
+    },
+    {
+      "key": "query",
+      "value": "How do heat pumps perform in cold climates?"
+    },
+    {
+      "key": "architecture",
+      "value": "plan_parallel"
+    },
+    {
+      "key": "run_id",
+      "value": ""
+    },
+    {
+      "key": "comparison_id",
+      "value": ""
+    },
+    {
+      "key": "cancel_run_id",
+      "value": ""
+    }
+  ],
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Every response carries a request id (gateway layer).",
+          "pm.test('X-Request-ID header', () => pm.expect(pm.response.headers.has('X-Request-ID')).to.be.true);"
+        ]
+      }
+    }
   ],
   "item": [
     {
-      "name": "Health",
+      "name": "1. Health and metrics",
       "item": [
         {
           "name": "Liveness",
-          "request": { "method": "GET", "url": "{{base_url}}/health" },
-          "event": [{ "listen": "test", "script": { "exec": ["pm.test('200 ok', () => pm.response.to.have.status(200));"] } }]
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "ok",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/health",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "health"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"ok\"\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Readiness (database)",
-          "request": { "method": "GET", "url": "{{base_url}}/ready" },
-          "event": [{ "listen": "test", "script": { "exec": ["pm.test('ready', () => pm.expect(pm.response.json().status).to.eql('ready'));"] } }]
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/ready",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "ready"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "ready",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/ready",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "ready"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"ready\",\n  \"checks\": {\n    \"database\": \"ok\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"database ok\", () => pm.expect(pm.response.json().checks.database).to.eql(\"ok\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "API metrics (Prometheus)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/metrics",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "metrics"
+              ]
+            },
+            "description": "Worker metrics are on port 9464: http://localhost:9464/metrics"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"queue depth exposed\", () => pm.expect(pm.response.text()).to.include(\"research_queue_depth\"));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
     {
-      "name": "Research run",
+      "name": "2. Full end-to-end run",
+      "description": "Submit → poll until done → report → trace. Change `architecture` to react, plan_parallel or critique.",
       "item": [
         {
           "name": "List architectures",
-          "request": { "method": "GET", "url": "{{base_url}}/research/architectures" },
-          "event": [{ "listen": "test", "script": { "exec": [
-            "pm.test('three architectures', () => pm.expect(pm.response.json().map(a => a.name)).to.have.members(['react', 'plan_parallel', 'critique']));"
-          ] } }]
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/research/architectures",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "architectures"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "architectures",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/architectures",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "architectures"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "[\n  {\n    \"name\": \"react\",\n    \"description\": \"One model with tool calling decides its next action after every observation: search, read a source, or finish. Planning is implicit.\",\n    \"control_flow\": \"LLM-driven loop: agent ⇄ tools until the agent calls finish or the budget is spent\",\n    \"model_roles\": [\n      \"worker\",\n      \"notes\",\n      \"synthesizer\"\n    ],\n    \"allowed_tools\": [\n      \"finish\",\n      \"mcp:*\",\n      \"read_source\"\n    ],\n    \"implementation\": \"langgraph\",\n    \"default_budget\": {\n      \"max_steps\": 12,\n      \"max_searches\": 15,\n      \"max_llm_calls\": 40,\n      \"max_tokens\": 200000,\n      \"deadline_seconds\": 600\n    },\n    \"graph_mermaid\": \"---\\nconfig:\\n  flowchart:\\n    curve: linear\\n---\\ngraph TD;\\n\\t__start__([<p>__start__</p>]):::first\\n\\tagent(agent)\\n\\ttools(tools)\\n\\tsynthesize(synthesize)\\n\\t__end__([<p>__end__</p>]):::last\\n\\t__start__ --> agent;\\n\\tagent -.-> synthesize;\\n\\tagent -.-> tools;\\n\\ttools -.-> agent;\\n\\ttools -.-> synthesize;\\n\\tsynthesize --> __end__;\\n\\tagent -.-> agent;\\n\\tclassDef default fill:#f2f0ff,line-height:1.2\\n\\tclassDef first fil…\"\n  },\n  {\n    \"name\": \"plan_parallel\",\n    \"description\": \"A planner splits the query into 2–5 sub-questions; one worker per sub-question searches, reads and answers in parallel; a coverage check can add one round; a synthesizer merges the findings.\",\n    \"control_flow\": \"Plan-driven DAG: plan → parallel workers (Send) → gap check → synthesize\",\n    \"model_roles\": [\n      \"planner\",\n      \"worker\",\n      \"notes\"\n    ],\n    \"allowed_tools\": [\n      \"read_source\",\n      \"web_search\"\n    ],\n    \"implementation\": \"langgraph\",\n    \"default_budget\": {\n      \"max_steps\": 12,\n      \"max_searches\": 15,\n      \"max_llm_calls\": 40,\n      \"max_tokens\": 200000,\n      \"deadline_seconds\": 600\n    },\n    \"graph_mermaid\": \"---\\nconfig:\\n  flowchart:\\n    curve: linear\\n---\\ngraph TD;\\n\\t__start__([<p>__start__</p>]):::first\\n\\tplan(plan)\\n\\tworker(worker)\\n\\tgap_check(gap_check)\\n\\tsynthesize(synthesize)\\n\\t__end__([<p>__end__</p>]):::last\\n\\t__start__ --> plan;\\n\\tgap_check -.-> synthesize;\\n\\tgap_check -.-> worker;\\n\\tplan -.-> synthesize;\\n\\tplan -.-> worker;\\n\\tworker --> gap_check;\\n\\tsynthesize --> __end__;\\n\\tclassDef default fill:#f2f0ff,li…\"\n  },\n  {\n    \"name\": \"critique\",\n    \"description\": \"Writes a full draft early, lets a critic score it and list gaps, researches exactly those gaps, and revises until the critic is satisfied or the rounds run out.\",\n    \"control_flow\": \"Critic-driven loop: outline → research → draft → critique ⇄ (research → revise)\",\n    \"model_roles\": [\n      \"planner\",\n      \"critic\",\n      \"notes\"\n    ],\n    \"allowed_tools\": [\n      \"read_source\",\n      \"web_search\"\n    ],\n    \"implementation\": \"langgraph\",\n    \"default_budget\": {\n      \"max_steps\": 12,\n      \"max_searches\": 15,\n      \"max_llm_calls\": 40,\n      \"max_tokens\": 200000,\n      \"deadline_seconds\": 600\n    },\n    \"graph_mermaid\": \"---\\nconfig:\\n  flowchart:\\n    curve: linear\\n---\\ngraph TD;\\n\\t__start__([<p>__start__</p>]):::first\\n\\toutline(outline)\\n\\tresearch(research)\\n\\tdraft(draft)\\n\\tcritique(critique)\\n\\trevise(revise)\\n\\tfinalize(finalize)\\n\\t__end__([<p>__end__</p>]):::last\\n\\t__start__ --> outline;\\n\\tcritique -.-> finalize;\\n\\tcritique -.-> research;\\n\\tdraft --> critique;\\n\\toutline --> research;\\n\\tresearch -.-> draft;\\n\\tresearch -.-> revise;…\"\n  }\n]"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"three architectures\", () => pm.expect(pm.response.json().length).to.eql(3));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Submit query",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": "{{base_url}}/research/query",
-            "body": { "mode": "raw", "raw": "{\n  \"query\": \"{{query}}\",\n  \"architecture\": \"{{architecture}}\",\n  \"budget\": { \"deadline_seconds\": 600 }\n}" }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/research/query",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "query"
+              ]
+            },
+            "description": "Returns 202 at once; research runs in the background. Optional `Idempotency-Key` header.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"{{query}}\",\n  \"architecture\": \"{{architecture}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           },
-          "event": [{ "listen": "test", "script": { "exec": [
-            "pm.test('202 accepted', () => pm.response.to.have.status(202));",
-            "const body = pm.response.json();",
-            "pm.collectionVariables.set('run_id', body.run_id);",
-            "console.log('run_id', body.run_id);"
-          ] } }]
+          "response": [
+            {
+              "name": "accepted",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/query",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "query"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"How do heat pumps perform in cold climates?\",\n  \"architecture\": \"plan_parallel\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "",
+              "code": 202,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"run_id\": \"790098bc-8d23-457d-a57c-388e169394e7\",\n  \"status\": \"queued\",\n  \"architecture\": \"plan_parallel\",\n  \"links\": {\n    \"status\": \"/research/790098bc-8d23-457d-a57c-388e169394e7/status\",\n    \"result\": \"/research/790098bc-8d23-457d-a57c-388e169394e7/result\",\n    \"trace\": \"/research/790098bc-8d23-457d-a57c-388e169394e7/trace\",\n    \"cancel\": \"/research/790098bc-8d23-457d-a57c-388e169394e7/cancel\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 Accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set(\"run_id\", body.run_id);",
+                  "pm.test(\"returns run_id and links\", () => { pm.expect(body.run_id).to.be.a(\"string\"); pm.expect(body.links.status).to.include(body.run_id); });"
+                ]
+              }
+            }
+          ]
         },
         {
-          "name": "Poll status",
-          "request": { "method": "GET", "url": "{{base_url}}/research/{{run_id}}/status" },
-          "event": [{ "listen": "test", "script": { "exec": [
-            "const s = pm.response.json();",
-            "console.log(s.status, s.phase, JSON.stringify(s.progress));",
-            "if (!['done', 'failed', 'cancelled'].includes(s.status)) {",
-            "  setTimeout(() => {}, 5000);",
-            "  postman.setNextRequest(pm.info.requestName);   // repeats in the Collection Runner",
-            "}"
-          ] } }]
+          "name": "Poll status (repeats until final)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/research/{{run_id}}/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "{{run_id}}",
+                "status"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "queued",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/{{run_id}}/status",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "{{run_id}}",
+                    "status"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"run_id\": \"790098bc-8d23-457d-a57c-388e169394e7\",\n  \"architecture\": \"plan_parallel\",\n  \"status\": \"queued\",\n  \"phase\": null,\n  \"attempt\": 0,\n  \"progress\": {\n    \"steps_completed\": 0,\n    \"searches\": 0,\n    \"llm_calls\": 0\n  },\n  \"error\": null,\n  \"created_at\": \"2026-12-01T07:13:37.541704Z\",\n  \"updated_at\": \"2026-12-01T07:13:37.541704Z\",\n  \"started_at\": null,\n  \"finished_at\": null\n}"
+            },
+            {
+              "name": "done",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/{{run_id}}/status",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "{{run_id}}",
+                    "status"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"run_id\": \"790098bc-8d23-457d-a57c-388e169394e7\",\n  \"architecture\": \"plan_parallel\",\n  \"status\": \"done\",\n  \"phase\": null,\n  \"attempt\": 0,\n  \"progress\": {\n    \"steps_completed\": 29,\n    \"searches\": 3,\n    \"llm_calls\": 12\n  },\n  \"error\": null,\n  \"created_at\": \"2026-12-01T07:13:37.541704Z\",\n  \"updated_at\": \"2026-12-01T07:13:39.304585Z\",\n  \"started_at\": \"2026-12-01T07:13:38.979180Z\",\n  \"finished_at\": \"2026-12-01T07:13:39.309446Z\"\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const done = [\"done\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "const attempts = Number(pm.collectionVariables.get(\"run_polls\") || 0) + 1;",
+                  "pm.collectionVariables.set(\"run_polls\", attempts);",
+                  "if (!done && attempts < 200) {",
+                  "    setTimeout(() => {}, 3000);  // wait 3 s between polls",
+                  "    postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.collectionVariables.set(\"run_polls\", 0);",
+                  "    pm.test(\"reached a final status\", () => pm.expect(done).to.be.true);",
+                  "}"
+                ]
+              }
+            }
+          ]
         },
         {
-          "name": "Get result",
-          "request": { "method": "GET", "url": "{{base_url}}/research/{{run_id}}/result" },
-          "event": [{ "listen": "test", "script": { "exec": [
-            "pm.test('200 done, 202 still running, or 409 failed', () => pm.expect(pm.response.code).to.be.oneOf([200, 202, 409]));",
-            "if (pm.response.code === 200) { pm.test('no invented citations', () => pm.expect(pm.response.json().citation_stats.invalid).to.eql(0)); }"
-          ] } }]
+          "name": "Get result (cited report)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/research/{{run_id}}/result",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "{{run_id}}",
+                "result"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "report",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/{{run_id}}/result",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "{{run_id}}",
+                    "result"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"run_id\": \"790098bc-8d23-457d-a57c-388e169394e7\",\n  \"architecture\": \"plan_parallel\",\n  \"status\": \"done\",\n  \"query\": \"How do heat pumps perform in cold climates?\",\n  \"report\": {\n    \"title\": \"Example title\",\n    \"sections\": [\n      {\n        \"content\": \"(quote: \\\"Researchers describe example search queries 1 as an active field with several open questions.\",\n        \"heading\": \"Example heading\"\n      },\n      {\n        \"content\": \"- [1] An overview of example search queries 1.\",\n        \"heading\": \"Example heading\"\n      }\n    ],\n    \"citations\": [\n      {\n        \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/overview\",\n        \"title\": \"[fake] Overview: Example search queries 1\",\n        \"number\": 1,\n        \"source_id\": \"df9b5fd0-d773-4b14-8d33-517e06e308a6\"\n      }\n    ],\n    \"limitations\": [\n      \"Example limitations 1\"\n    ],\n    \"key_findings\": [\n      \"(quote: \\\"Researchers describe example search queries 1 as an active field with several open questions.\"\n    ],\n    \"open_questions\": [\n      \"Example open questions 1\"\n    ],\n    \"executive_summary\": \"- [1] An overview of example search queries 1.\"\n  },\n  \"markdown\": \"# Example title\\n\\n- [1] An overview of example search queries 1.\\n\\n## Example heading\\n\\n(quote: \\\"Researchers describe example search queries 1 as an active field with several open questions.\\n\\n## Example heading\\n\\n- [1] An overview of example search queries 1.\\n\\n## Key findings\\n\\n- (quote: \\\"Researchers describe example search queries 1 as an active field with several open questions.\\n\\n## Limitations\\n\\n- Ex…\",\n  \"citation_stats\": {\n    \"valid\": 2,\n    \"invalid\": 0,\n    \"uncited_paragraphs\": 0,\n    \"distinct_sources_cited\": 1\n  },\n  \"sources\": [\n    {\n      \"id\": \"674cc927-7a1d-410e-abc4-b20e50fecb78\",\n      \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/evidence\",\n      \"title\": \"[fake] Evidence: Example search queries 1\",\n      \"domain\": \"example.org\",\n      \"cited\": false,\n      \"citation_number\": null\n    },\n    {\n      \"id\": \"98d51bd3-b41d-4710-b558-4b54dd2202b1\",\n      \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/debate\",\n      \"title\": \"[fake] Debate: Example search queries 1\",\n      \"domain\": \"example.org\",\n      \"cited\": false,\n      \"citation_number\": null\n    },\n    {\n      \"id\": \"df9b5fd0-d773-4b14-8d33-517e06e308a6\",\n      \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/overview\",\n      \"title\": \"[fake] Overview: Example search queries 1\",\n      \"domain\": \"example.org\",\n      \"cited\": true,\n      \"citation_number\": 1\n    }\n  ],\n  \"usage\": {\n    \"searches\": 0,\n    \"llm_calls\": 12,\n    \"tokens_in\": 2860,\n    \"tokens_out\": 531,\n    \"est_cost_usd\": 0.0\n  },\n  \"started_at\": \"2026-12-01T07:13:38.979180Z\",\n  \"finished_at\": \"2026-12-01T07:13:39.309446Z\"\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 with a report\", () => { pm.response.to.have.status(200); pm.expect(pm.response.json().report.sections.length).to.be.at.least(2); });",
+                  "pm.test(\"no invented citations\", () => pm.expect(pm.response.json().citation_stats.invalid).to.eql(0));"
+                ]
+              }
+            }
+          ]
         },
         {
-          "name": "Get trace",
-          "request": { "method": "GET", "url": "{{base_url}}/research/{{run_id}}/trace" }
-        },
-        {
-          "name": "Cancel run",
-          "request": { "method": "POST", "url": "{{base_url}}/research/{{run_id}}/cancel" }
+          "name": "Get trace (steps, plans, Jaeger link)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/research/{{run_id}}/trace",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "{{run_id}}",
+                "trace"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "trace",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/{{run_id}}/trace",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "{{run_id}}",
+                    "trace"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"run_id\": \"790098bc-8d23-457d-a57c-388e169394e7\",\n  \"architecture\": \"plan_parallel\",\n  \"status\": \"done\",\n  \"trace_id\": \"3744b3c1824bf59e566b1076c09e8e56\",\n  \"jaeger_url\": \"http://localhost:16686/trace/3744b3c1824bf59e566b1076c09e8e56\",\n  \"plans\": [\n    {\n      \"version\": 1,\n      \"reason\": \"initial decomposition\",\n      \"content\": {\n        \"subquestions\": [\n          {\n            \"question\": \"Example question\",\n            \"search_queries\": [\n              \"Example search queries 1\"\n            ]\n          },\n          {\n            \"question\": \"Example question\",\n            \"search_queries\": [\n              \"Example search queries 1\"\n            ]\n          }\n        ]\n      },\n      \"created_at\": \"2026-12-01T07:13:39.017864Z\"\n    },\n    {\n      \"version\": 2,\n      \"reason\": \"coverage gap found after the first round\",\n      \"content\": {\n        \"added_subquestions\": [\n          {\n            \"question\": \"Example question\",\n            \"search_queries\": [\n              \"Example search queries 1\"\n            ]\n          }\n        ]\n      },\n      \"created_at\": \"2026-12-01T07:13:39.156691Z\"\n    }\n  ],\n  \"steps\": [\n    {\n      \"id\": \"7c9d7b60-1a79-4fb2-99a6-71c477fcdc84\",\n      \"seq\": 1,\n      \"attempt\": 0,\n      \"step_type\": \"node\",\n      \"name\": \"research.run\",\n      \"node\": null,\n      \"status\": \"ok\",\n      \"model\": null,\n      \"latency_ms\": 306,\n      \"tokens_in\": null,\n      \"tokens_out\": null,\n      \"span_id\": \"900e3d24e13c2b10\",\n      \"input\": {\n        \"attempt\": 0,\n        \"architecture\": \"plan_parallel\"\n      },\n      \"output\": {\n        \"sections\": 2,\n        \"limitations\": 1\n      },\n      \"error\": null,\n      \"started_at\": \"2026-12-01T07:13:38.985456+00:00\",\n      \"children\": [\n        {\n          \"id\": \"01348524-0d2f-4089-aa93-800f874e4b01\",\n          \"seq\": 2,\n          \"attempt\": 0,\n          \"step_type\": \"plan\",\n          \"name\": \"agent.plan\",\n          \"node\": \"plan\",\n          \"status\": \"ok\",\n          \"model\": null,\n          \"latency_ms\": 16,\n          \"tokens_in\": null,\n          \"tokens_out\": null,\n          \"span_id\": \"5902d6356ce27ed3\",\n          \"input\": {\n            \"query\": \"How do heat pumps perform in cold climates?\"\n          },\n          \"output\": {\n            \"subquestions\": [\n              {\n                \"question\": \"Example question\",\n                \"search_queries\": [\n                  \"Example search queries 1\"\n                ]\n              },\n              {\n                \"question\": \"Example question\",\n                \"search_queries\": [\n                  \"Example search queries 1\"\n                ]\n              }\n            ]\n          },\n          \"error\": null,\n          \"started_at\": \"2026-12-01T07:13:38.995168+00:00\",\n          \"children\": [\n            {\n              \"id\": \"55839ca5-51a7-4c34-bc15-13073fedf905\",\n              \"seq\": 3,\n              \"attempt\": 0,\n              \"step_type\": \"llm_call\",\n              \"name\": \"llm.chat\",\n              \"node\": null,\n              \"status\": \"ok\",\n              \"model\": \"fake-writer\",\n              \"latency_ms\": 3,\n              \"tokens_in\": 55,\n              \"tokens_out\": 46,\n              \"span_id\": \"49b25876701633dc\",\n              \"input\": {\n                \"role\": \"planner\",\n                \"messages\": 2,\n                \"provider\": \"fake\",\n                \"attempt_in_chain\": 0\n              },\n              \"output\": {\n                \"tool_calls\": [\n                  {\n                    \"args\": {\n                      \"subquestions\": [\n                        {\n                          \"question\": \"Example question\",\n                          \"search_queries\": [\n                            \"Example search queries 1\"\n                          ]\n                        },\n                        {\n                          \"question\": \"Example question\",\n                          \"search_queries\": [\n                            \"Example search queries 1\"\n                          ]\n                        }\n                      ]\n                    },\n                    \"name\": \"Plan\"\n                  }\n                ]\n              },\n              \"error\": null,\n              \"started_at\": \"2026-12-01T07:13:39.001084+00:00\",\n              \"children\": []\n            }\n          ]\n        },\n        {\n          \"id\": \"c15e1402-4322-4bab-ba2f-89bed403c283\",\n          \"seq\": 4,\n          \"attempt\": 0,\n          \"step_type\": \"worker\",\n          \"name\": \"agent.worker[0]\",\n          \"node\": \"worker\",\n          \"status\": \"ok\",\n          \"model\": null,\n          \"latency_ms\": 102,\n          \"tokens_in\": null,\n          \"tokens_out\": null,\n          \"span_id\": \"e28a2100cfd980cd\",\n          \"input\": {\n            \"question\": \"Example question\"\n          },\n          \"output\": {\n            \"answer\": \"- [1] An overview of example search queries 1.\",\n            \"confidence\": \"low\"\n          },\n          \"error\": null,\n          \"started_at\": \"2026-12-01T07:13:39.026936+00:00\",\n          \"children\": [\n            {\n              \"id\": \"aba49d4c-1887-4bbf-aff7-1e1ab1ecdea8\",\n              \"seq\": 6,\n              \"attempt\": 0,\n              \"step_type\": \"search\",\n              \"name\": \"tool.web_search\",\n              \"node\": null,\n              \"status\": \"ok\",\n              \"model\": null,\n              \"latency_ms\": 17,\n              \"tokens_in\": null,\n              \"tokens_out\": null,\n              \"span_id\": \"9ca96e04799249fe\",\n              \"input\": {\n                \"query\": \"Example search queries 1\"\n              },\n              \"output\": {\n                \"cached\": true,\n                \"results\": [\n                  {\n                    \"n\": 1,\n                    \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/overview\",\n                    \"title\": \"[fake] Overview: Example search queries 1\"\n                  },\n                  {\n                    \"n\": 2,\n                    \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/evidence\",\n                    \"title\": \"[fake] Evidence: Example search queries 1\"\n                  },\n                  {\n                    \"n\": 3,\n                    \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/debate\",\n                    \"title\": \"[fake] Debate: Example search queries 1\"\n                  }\n                ],\n                \"provider\": \"fake\"\n              },\n              \"error\": null,\n              \"started_at\": \"2026-12-01T07:13:39.030327+00:00\",\n              \"children\": []\n            },\n            {\n              \"id\": \"1d40ddf6-a55c-485b-8743-ab9fbccfeab7\",\n              \"seq\": 8,\n              \"attempt\": 0,\n              \"step_type\": \"fetch\",\n              \"name\": \"tool.fetch\",\n              \"node\": null,\n              \"status\": \"ok\",\n              \"model\": null,\n              \"latency_ms\": 3,\n              \"tokens_in\": null,\n              \"tokens_out\": null,\n              \"span_id\": \"e2fc48a913865944\",\n              \"input\": {\n                \"n\": 1,\n                \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/overview\"\n              },\n              \"output\": {\n                \"chars\": 358,\n                \"title\": null,\n                \"final_url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/overview\"\n              },\n              \"error\": null,\n              \"started_at\": \"2026-12-01T07:13:39.054402+00:00\",\n              \"children\": []\n            },\n            {\n              \"id\": \"dfb3930d-a3f9-48ef-95ac-1263de4103d6\",\n              \"seq\": 10,\n              \"attempt\": 0,\n              \"step_type\": \"llm_call\",\n              \"name\": \"llm.chat\",\n              \"node\": null,\n              \"status\": \"ok\",\n              \"model\": \"fake-writer-fast\",\n              \"latency_ms\": 8,\n              \"tokens_in\": 222,\n              \"tokens_out\": 43,\n              \"span_id\": \"5fe53f31f759b7ea\",\n              \"input\": {\n                \"role\": \"notes\",\n                \"messages\": 2,\n                \"provider\": \"fake\",\n                \"attempt_in_chain\": 0\n              },\n              \"output\": {\n                \"tool_calls\": [\n                  {\n                    \"args\": {\n                      \"notes\": [\n                        {\n                          \"claim\": \"An overview of example search queries 1.\",\n                          \"quote\": \"Researchers describe example search queries 1 as an active field with several open questions.\"\n                        }\n                      ]\n                    },\n                    \"name\": \"EvidenceNotes\"\n                  }\n                ]\n              },\n              \"error\": null,\n              \"started_at\": \"2026-12-01T07:13:39.069738+00:00\",\n              \"children\": []\n            }\n          ]\n        },\n        {\n          \"id\": \"69dd107d-459e-42a6-9ded-f265d5ac0bb5\",\n          \"seq\": 5,\n          \"attempt\": 0,\n          \"step_type\": \"worker\",\n          \"name\": \"agent.worker[1]\",\n          \"node\": \"worker\",\n          \"status\": \"ok\",\n          \"model\": null,\n          \"latency_ms\": 105,\n          \"tokens_in\": null,\n          \"tokens_out\": null,\n          \"span_id\": \"c24c2d09dbf740e1\",\n          \"input\": {\n            \"question\": \"Example question\"\n          },\n          \"output\": {\n            \"answer\": \"- [1] An overview of example search queries 1.\",\n            \"confidence\": \"low\"\n          },\n          \"error\": null,\n          \"started_at\": \"2026-12-01T07:13:39.027399+00:00\",\n          \"children\": [\n            {\n              \"id\": \"91846283-c43f-422b-838d-ca5cac54c5cf\",\n              \"seq\": 7,\n              \"attempt\": 0,\n              \"step_type\": \"search\",\n              \"name\": \"tool.web_search\",\n              \"node\": null,\n              \"status\": \"ok\",\n              \"model\": null,\n              \"latency_ms\": 20,\n              \"tokens_in\": null,\n              \"tokens_out\": null,\n              \"span_id\": \"54f5b989de848249\",\n              \"input\": {\n                \"query\": \"Example search queries 1\"\n              },\n              \"output\": {\n                \"cached\": true,\n                \"results\": [\n                  {\n                    \"n\": 1,\n                    \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/overview\",\n                    \"title\": \"[fake] Overview: Example search queries 1\"\n                  },\n                  {\n                    \"n\": 2,\n                    \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/evidence\",\n                    \"title\": \"[fake] Evidence: Example search queries 1\"\n                  },\n                  {\n                    \"n\": 3,\n                    \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/debate\",\n                    \"title\": \"[fake] Debate: Example search queries 1\"\n                  }\n                ],\n                \"provider\": \"fake\"\n              },\n              \"error\": null,\n              \"started_at\": \"2026-12-01T07:13:39.031065+00:00\",\n              \"children\": []\n            },\n            {\n              \"id\": \"e64f442c-7877-41e6-bfe1-7cc0490848a3\",\n              \"seq\": 9,\n              \"attempt\": 0,\n              \"step_type\": \"fetch\",\n              \"name\": \"tool.fetch\",\n              \"node\": null,\n              \"status\": \"ok\",\n              \"model\": null,\n              \"latency_ms\": 3,\n              \"tokens_in\": null,\n              \"tokens_out\": null,\n              \"span_id\": \"5e1f9a799bf81a5e\",\n              \"input\": {\n                \"n\": 1,\n                \"url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/overview\"\n              },\n              \"output\": {\n                \"chars\": 358,\n                \"title\": null,\n                \"final_url\": \"https://example.org/fake/example-search-queries-1-8c53bb98/overview\"\n              },\n              \"error\": null,\n              \"started_at\": \"2026-12-01T07:13:39.055556+00:00\",\n              \"children\": []\n            },\n            {\n              \"id\": \"91be5b5a-e983-4d4c-be65-040166a8f768\",\n              \"seq\": 11,\n              \"attempt\": 0,\n              \"step_type\": \"llm_call\",\n              \"name\": \"llm.chat\",\n              \"node\": null,\n              \"status\": \"ok\",\n              \"model\": \"fake-writer-fast\",\n              \"latency_ms\": 6,\n              \"tokens_in\": 222,\n              \"tokens_out\": 43,\n              \"span_id\": \"ba6b42440e7e5a12\",\n              \"input\": {\n                \"role\": \"notes\",\n                \"messages\": 2,\n                \"provider\": \"fake\",\n                \"attempt_in_chain\": 0\n              },\n              \"output\": {\n                \"tool_calls\": [\n                  {\n                    \"args\": {\n                      \"notes\": [\n                        {\n                          \"claim\": \"An overview of example search queries 1.\",\n                          \"quote\": \"Researchers describe example search queries 1 as an active field with several open questions.\"\n                        }\n                      ]\n                    },\n                    \"name\": \"EvidenceNotes\"\n                  }\n                ]\n              },\n              \"error\": null,\n              \"started_at\": \"2026-12-01T07:13:39.072781+00:00\",\n              \"children\": []\n            }\n          ]\n        }\n      ]\n    },\n    {\n      \"id\": \"5145f972-d8c9-4215-a1cc-41e6a7f14485\",\n      \"seq\": 29,\n      \"attempt\": 0,\n      \"step_type\": \"node\",\n      \"name\": \"guardrail.output\",\n      \"node\": null,\n      \"status\": \"ok\",\n      \"model\": null,\n      \"latency_ms\": 3,\n      \"tokens_in\": null,\n      \"tokens_out\": null,\n      \"span_id\": \"23344417383041c0\",\n      \"input\": {\n        \"sections\": 2\n      },\n      \"output\": {\n        \"action\": \"pass\",\n        \"citations_valid\": 2,\n        \"citations_removed\": 0,\n        \"uncited_paragraphs\": 0\n      },\n      \"error\": null,\n      \"started_at\": \"2026-12-01T07:13:39.296764+00:00\",\n      \"children\": []\n    }\n  ],\n  \"guardrail_events\": []\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const t = pm.response.json();",
+                  "pm.test(\"steps recorded\", () => pm.expect(t.steps.length).to.be.above(0));",
+                  "pm.test(\"trace id and Jaeger link\", () => { pm.expect(t.trace_id).to.be.a(\"string\"); pm.expect(t.jaeger_url).to.include(t.trace_id); });"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
     {
-      "name": "Compare architectures",
+      "name": "3. Compare all architectures",
+      "description": "Runs every architecture on one query (one at a time by default), then a stored, judged evaluation.",
       "item": [
         {
           "name": "Start comparison",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": "{{base_url}}/research/compare",
-            "body": { "mode": "raw", "raw": "{\n  \"query\": \"{{query}}\",\n  \"budget\": { \"deadline_seconds\": 600 }\n}" }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/research/compare",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "compare"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"{{query}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           },
-          "event": [{ "listen": "test", "script": { "exec": [
-            "pm.test('202 accepted', () => pm.response.to.have.status(202));",
-            "pm.collectionVariables.set('comparison_id', pm.response.json().comparison_id);"
-          ] } }]
+          "response": [
+            {
+              "name": "accepted",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/compare",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "compare"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"Is nuclear power cheaper than solar over 30 years?\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "",
+              "code": 202,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"comparison_id\": \"cd495778-f575-43b0-9b35-dd61ebc14427\",\n  \"status\": \"pending\",\n  \"run_ids\": {\n    \"react\": \"b3ce7685-a595-48ab-b846-9c6e51727166\",\n    \"plan_parallel\": \"b910e42a-1585-4ba9-a124-01da00dce30f\",\n    \"critique\": \"165a8192-985f-47a3-a11e-79371e72c876\"\n  },\n  \"links\": {\n    \"comparison\": \"/research/compare/cd495778-f575-43b0-9b35-dd61ebc14427\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 Accepted\", () => pm.response.to.have.status(202));",
+                  "pm.collectionVariables.set(\"comparison_id\", pm.response.json().comparison_id);"
+                ]
+              }
+            }
+          ]
         },
         {
-          "name": "Get comparison",
-          "request": { "method": "GET", "url": "{{base_url}}/research/compare/{{comparison_id}}" }
+          "name": "Poll comparison (repeats until evaluated)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/research/compare/{{comparison_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "compare",
+                "{{comparison_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "evaluated",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/compare/{{comparison_id}}",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "compare",
+                    "{{comparison_id}}"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"comparison_id\": \"cd495778-f575-43b0-9b35-dd61ebc14427\",\n  \"query\": \"Is nuclear power cheaper than solar over 30 years?\",\n  \"status\": \"done\",\n  \"runs\": [\n    {\n      \"run_id\": \"165a8192-985f-47a3-a11e-79371e72c876\",\n      \"architecture\": \"critique\",\n      \"status\": \"done\",\n      \"phase\": null\n    },\n    {\n      \"run_id\": \"b910e42a-1585-4ba9-a124-01da00dce30f\",\n      \"architecture\": \"plan_parallel\",\n      \"status\": \"done\",\n      \"phase\": null\n    },\n    {\n      \"run_id\": \"b3ce7685-a595-48ab-b846-9c6e51727166\",\n      \"architecture\": \"react\",\n      \"status\": \"done\",\n      \"phase\": null\n    }\n  ],\n  \"evaluations\": [\n    {\n      \"run_id\": \"b3ce7685-a595-48ab-b846-9c6e51727166\",\n      \"overall_score\": 62.4,\n      \"rank\": 1,\n      \"metrics\": {\n        \"claims\": [\n          {\n            \"cites\": [\n              1\n            ],\n            \"claim\": \"- [1] An overview of is nuclear power cheaper than solar over 30 years.\",\n            \"label\": \"supported\"\n          },\n          {\n            \"cites\": [\n              2\n            ],\n            \"claim\": \"- [2] Evidence on is nuclear power cheaper than solar over 30 years.\",\n            \"label\": \"unchecked\"\n          }\n        ],\n        \"status\": \"done\",\n        \"tokens\": 3847,\n        \"partial\": 0,\n        \"quality\": 0.767,\n        \"cost_usd\": 0.0,\n        \"searches\": 0,\n        \"sections\": 2,\n        \"llm_calls\": 9,\n        \"supported\": 1,\n        \"unsupported\": 0,\n        \"claims_checked\": 1,\n        \"grounding_rate\": 1.0,\n        \"citations_valid\": 2,\n        \"latency_seconds\": 0.2,\n        \"source_coverage\": 0.4,\n        \"citation_density\": 0.667,\n        \"citation_validity\": 1.0,\n        \"citations_removed\": 0,\n        \"distinct_domains_cited\": 1,\n        \"distinct_sources_cited\": 2\n      },\n      \"architecture\": \"react\",\n      \"judge_scores\": {\n        \"rubric\": {\n          \"depth\": 6,\n          \"clarity\": 6,\n          \"grounding\": 6,\n          \"relevance\": 6,\n          \"comprehensiveness\": 6\n        },\n        \"pairings\": [\n          {\n            \"result\": \"tie\",\n            \"opponent\": \"critique\",\n            \"reasoning\": [\n              \"first as A: Example reasoning\",\n              \"second as A: Example reasoning\"\n            ],\n            \"consistent\": false\n          },\n          {\n            \"result\": \"tie\",\n            \"opponent\": \"plan_parallel\",\n            \"reasoning\": [\n              \"first as A: Example reasoning\",\n              \"second as A: Example reasoning\"\n            ],\n            \"consistent\": false\n          }\n        ],\n        \"win_rate\": 0.5,\n        \"component\": 0.528,\n        \"rubric_mean\": 6\n      },\n      \"judge_model\": \"fake-judge\",\n      \"judge_prompt_version\": \"judge-v1\",\n      \"rationale\": \"Judge: won 0 of 2 pairings, 2 tied (2 tied because the two orders disagreed); rubric mean 6/10. Cited 2 sources from 1 domains; 100% of citations valid; 67% of paragraphs cited. Grounding: 1 supported, 0 partial, 0 unsupported of 1 sampled claims.\"\n    },\n    {\n      \"run_id\": \"165a8192-985f-47a3-a11e-79371e72c876\",\n      \"overall_score\": 62.4,\n      \"rank\": 2,\n      \"metrics\": {\n        \"claims\": [\n          {\n            \"cites\": [\n              1\n            ],\n            \"claim\": \"- [1] An overview of example search queries 1.\",\n            \"label\": \"supported\"\n          },\n          {\n            \"cites\": [\n              2\n            ],\n            \"claim\": \"- [2] Evidence on example search queries 1.\",\n            \"label\": \"unchecked\"\n          }\n        ],\n        \"status\": \"done\",\n        \"tokens\": 7117,\n        \"partial\": 0,\n        \"quality\": 0.767,\n        \"cost_usd\": 0.0,\n        \"searches\": 0,\n        \"sections\": 2,\n        \"llm_calls\": 17,\n        \"supported\": 1,\n        \"unsupported\": 0,\n        \"claims_checked\": 1,\n        \"grounding_rate\": 1.0,\n        \"citations_valid\": 2,\n        \"latency_seconds\": 0.6,\n        \"source_coverage\": 0.4,\n        \"citation_density\": 0.667,\n        \"citation_validity\": 1.0,\n        \"citations_removed\": 0,\n        \"distinct_domains_cited\": 1,\n        \"distinct_sources_cited\": 2\n      },\n      \"architecture\": \"critique\",\n      \"judge_scores\": {\n        \"rubric\": {\n          \"depth\": 6,\n          \"clarity\": 6,\n          \"grounding\": 6,\n          \"relevance\": 6,\n          \"comprehensiveness\": 6\n        },\n        \"pairings\": [\n          {\n            \"result\": \"tie\",\n            \"opponent\": \"plan_parallel\",\n            \"reasoning\": [\n              \"first as A: Example reasoning\",\n              \"second as A: Example reasoning\"\n            ],\n            \"consistent\": false\n          },\n          {\n            \"result\": \"tie\",\n            \"opponent\": \"react\",\n            \"reasoning\": [\n              \"first as A: Example reasoning\",\n              \"second as A: Example reasoning\"\n            ],\n            \"consistent\": false\n          }\n        ],\n        \"win_rate\": 0.5,\n        \"component\": 0.528,\n        \"rubric_mean\": 6\n      },\n      \"judge_model\": \"fake-judge\",\n      \"judge_prompt_version\": \"judge-v1\",\n      \"rationale\": \"Judge: won 0 of 2 pairings, 2 tied (2 tied because the two orders disagreed); rubric mean 6/10. Cited 2 sources from 1 domains; 100% of citations valid; 67% of paragraphs cited. Grounding: 1 supported, 0 partial, 0 unsupported of 1 sampled claims.\"\n    },\n    {\n      \"run_id\": \"b910e42a-1585-4ba9-a124-01da00dce30f\",\n      \"overall_score\": 60.4,\n      \"rank\": 3,\n      \"metrics\": {\n        \"claims\": [\n          {\n            \"cites\": [\n              1\n            ],\n            \"claim\": \"- [1] An overview of example search queries 1.\",\n            \"label\": \"supported\"\n          },\n          {\n            \"cites\": [\n              1\n            ],\n            \"claim\": \"- [1] An overview of example search queries 1.\",\n            \"label\": \"unchecked\"\n          }\n        ],\n        \"status\": \"done\",\n        \"tokens\": 3396,\n        \"partial\": 0,\n        \"quality\": 0.717,\n        \"cost_usd\": 0.0,\n        \"searches\": 0,\n        \"sections\": 2,\n        \"llm_calls\": 12,\n        \"supported\": 1,\n        \"unsupported\": 0,\n        \"claims_checked\": 1,\n        \"grounding_rate\": 1.0,\n        \"citations_valid\": 2,\n        \"latency_seconds\": 0.3,\n        \"source_coverage\": 0.2,\n        \"citation_density\": 0.667,\n        \"citation_validity\": 1.0,\n        \"citations_removed\": 0,\n        \"distinct_domains_cited\": 1,\n        \"distinct_sources_cited\": 1\n      },\n      \"architecture\": \"plan_parallel\",\n      \"judge_scores\": {\n        \"rubric\": {\n          \"depth\": 6,\n          \"clarity\": 6,\n          \"grounding\": 6,\n          \"relevance\": 6,\n          \"comprehensiveness\": 6\n        },\n        \"pairings\": [\n          {\n            \"result\": \"tie\",\n            \"opponent\": \"critique\",\n            \"reasoning\": [\n              \"first as A: Example reasoning\",\n              \"second as A: Example reasoning\"\n            ],\n            \"consistent\": false\n          },\n          {\n            \"result\": \"tie\",\n            \"opponent\": \"react\",\n            \"reasoning\": [\n              \"first as A: Example reasoning\",\n              \"second as A: Example reasoning\"\n            ],\n            \"consistent\": false\n          }\n        ],\n        \"win_rate\": 0.5,\n        \"component\": 0.528,\n        \"rubric_mean\": 6\n      },\n      \"judge_model\": \"fake-judge\",\n      \"judge_prompt_version\": \"judge-v1\",\n      \"rationale\": \"Judge: won 0 of 2 pairings, 2 tied (2 tied because the two orders disagreed); rubric mean 6/10. Cited 1 sources from 1 domains; 100% of citations valid; 67% of paragraphs cited. Grounding: 1 supported, 0 partial, 0 unsupported of 1 sampled claims.\"\n    }\n  ],\n  \"winner_run_id\": \"b3ce7685-a595-48ab-b846-9c6e51727166\",\n  \"summary\": \"react ranked first: react (62.4), then critique (62.4), then plan_parallel (60.4). Judge fake-judge compared 3 pair(s) in both orders; 0 of 3 verdicts agreed across orders (disagreements count as ties). Efficiency: react was fastest (0.2 s); plan_parallel used the fewest tokens (3396). The winner used 1.1× the tokens of plan_parallel.\",\n  \"created_at\": \"2026-12-01T07:13:39.640211Z\",\n  \"finished_at\": \"2026-12-01T07:13:45.105321Z\"\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const done = [\"done\", \"failed\"].includes(body.status);",
+                  "const attempts = Number(pm.collectionVariables.get(\"comparison_polls\") || 0) + 1;",
+                  "pm.collectionVariables.set(\"comparison_polls\", attempts);",
+                  "if (!done && attempts < 400) {",
+                  "    setTimeout(() => {}, 3000);  // wait 3 s between polls",
+                  "    postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.collectionVariables.set(\"comparison_polls\", 0);",
+                  "    pm.test(\"reached a final status\", () => pm.expect(done).to.be.true);",
+                  "}",
+                  "",
+                  "if ([\"done\", \"failed\"].includes(pm.response.json().status)) {",
+                  "    pm.test(\"one evaluation per run, ranked\", () => {",
+                  "        const c = pm.response.json();",
+                  "        pm.expect(c.evaluations.length).to.eql(c.runs.length);",
+                  "        pm.expect(c.evaluations[0].rank).to.eql(1);",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
     {
-      "name": "Error examples",
+      "name": "4. Cancel a run",
+      "item": [
+        {
+          "name": "Submit a run to cancel",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/research/query",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "query"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"{{query}}\",\n  \"architecture\": \"critique\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"cancel_run_id\", pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cancel it",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/research/{{cancel_run_id}}/cancel",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "{{cancel_run_id}}",
+                "cancel"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "already finished (409)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/{{run_id}}/cancel",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "{{run_id}}",
+                    "cancel"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://deep-research.local/problems/run-finished\",\n  \"title\": \"Run already finished\",\n  \"status\": 409,\n  \"detail\": \"The run is done.\",\n  \"instance\": \"/research/790098bc-8d23-457d-a57c-388e169394e7/cancel\",\n  \"request_id\": \"a80998ccccb148899e030cb0e6edb7f4\"\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 cancelled, or 409 if it already finished\", () => pm.expect([202, 409]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. MCP (streamable HTTP at /mcp)",
+      "description": "The same platform as MCP tools. JSON-RPC 2.0; stateless, so each request stands alone.",
+      "item": [
+        {
+          "name": "tools/list",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json, text/event-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/mcp",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "mcp"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/list\",\n  \"params\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "tools",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/mcp",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "mcp"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"result\": {\n    \"tools\": [\n      {\n        \"name\": \"list_architectures\",\n        \"description\": \"The available agent architectures, how each controls its research, and its graph.\",\n        \"inputSchema\": {\n          \"properties\": {},\n          \"title\": \"list_architecturesArguments\",\n          \"type\": \"object\"\n        },\n        \"outputSchema\": {\n          \"additionalProperties\": true,\n          \"title\": \"list_architecturesDictOutput\",\n          \"type\": \"object\"\n        }\n      },\n      {\n        \"name\": \"start_research\",\n        \"description\": \"Start a background research run for one question. Returns run_id; poll\\n        get_research_status. architecture: react, plan_parallel or critique (default\\n        from server settings).\",\n        \"inputSchema\": {\n          \"properties\": {\n            \"query\": {\n              \"title\": \"Query\",\n              \"type\": \"string\"\n            },\n            \"architecture\": {\n              \"anyOf\": [\n                {\n                  \"type\": \"string\"\n                },\n                {\n                  \"type\": \"null\"\n                }\n              ],\n              \"default\": null,\n              \"title\": \"Architecture\"\n            }\n          },\n          \"required\": [\n            \"query\"\n          ],\n          \"title\": \"start_researchArguments\",\n          \"type\": \"object\"\n        },\n        \"outputSchema\": {\n          \"additionalProperties\": true,\n          \"title\": \"start_researchDictOutput\",\n          \"type\": \"object\"\n        }\n      },\n      {\n        \"name\": \"get_research_status\",\n        \"description\": \"Status (queued, planning, running, done, failed, cancelled), phase and progress of a run.\",\n        \"inputSchema\": {\n          \"properties\": {\n            \"run_id\": {\n              \"title\": \"Run Id\",\n              \"type\": \"string\"\n            }\n          },\n          \"required\": [\n            \"run_id\"\n          ],\n          \"title\": \"get_research_statusArguments\",\n          \"type\": \"object\"\n        },\n        \"outputSchema\": {\n          \"additionalProperties\": true,\n          \"title\": \"get_research_statusDictOutput\",\n          \"type\": \"object\"\n        }\n      }\n    ]\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"7 tools\", () => pm.expect(pm.response.json().result.tools.length).to.eql(7));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "tools/call get_research_status",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json, text/event-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/mcp",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "mcp"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 2,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"get_research_status\",\n    \"arguments\": {\n      \"run_id\": \"{{run_id}}\"\n    }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "status via MCP",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/mcp",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "mcp"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 2,\n  \"result\": {\n    \"content\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{\\n  \\\"run_id\\\": \\\"790098bc-8d23-457d-a57c-388e169394e7\\\",\\n  \\\"architecture\\\": \\\"plan_parallel\\\",\\n  \\\"status\\\": \\\"done\\\",\\n  \\\"phase\\\": null,\\n  \\\"attempt\\\": 0,\\n  \\\"progress\\\": {\\n    \\\"steps_completed\\\": 29,\\n    \\\"searches\\\": 3,\\n    \\\"llm_calls\\\": 12\\n  },\\n  \\\"error\\\": null,\\n  \\\"created_at\\\": \\\"2026-12-01T07:13:37.541704Z\\\",\\n  \\\"updated_at\\\": \\\"2026-12-01T07:13:39.304585Z\\\",\\n  \\\"started_at\\\": \\\"2026-12-01T07:13:38.979180Z\\\",\\n  \\\"finished_a…\"\n      }\n    ],\n    \"structuredContent\": {\n      \"run_id\": \"790098bc-8d23-457d-a57c-388e169394e7\",\n      \"architecture\": \"plan_parallel\",\n      \"status\": \"done\",\n      \"phase\": null,\n      \"attempt\": 0,\n      \"progress\": {\n        \"steps_completed\": 29,\n        \"searches\": 3,\n        \"llm_calls\": 12\n      },\n      \"error\": null,\n      \"created_at\": \"2026-12-01T07:13:37.541704Z\",\n      \"updated_at\": \"2026-12-01T07:13:39.304585Z\",\n      \"started_at\": \"2026-12-01T07:13:38.979180Z\",\n      \"finished_at\": \"2026-12-01T07:13:39.309446Z\"\n    },\n    \"isError\": false\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"no tool error\", () => pm.expect(pm.response.json().result.isError).to.not.eql(true));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Errors (problem+json)",
       "item": [
         {
           "name": "Unknown architecture (422)",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": "{{base_url}}/research/query",
-            "body": { "mode": "raw", "raw": "{ \"query\": \"{{query}}\", \"architecture\": \"magic\" }" }
-          }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/research/query",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "query"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"{{query}}\",\n  \"architecture\": \"nope\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "422",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/query",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "query"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"q\",\n  \"architecture\": \"nope\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://deep-research.local/problems/validation-error\",\n  \"title\": \"Invalid request\",\n  \"status\": 422,\n  \"detail\": \"The request body or parameters failed validation.\",\n  \"instance\": \"/research/query\",\n  \"request_id\": \"f6d5b2041f9443058a8a73b2e8d42d16\",\n  \"errors\": [\n    {\n      \"location\": [\n        \"body\",\n        \"query\"\n      ],\n      \"message\": \"String should have at least 5 characters\",\n      \"type\": \"string_too_short\"\n    }\n  ]\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"422\", () => pm.response.to.have.status(422));",
+                  "",
+                  "pm.test(\"problem+json body\", () => {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/problem+json\");",
+                  "    const p = pm.response.json();",
+                  "    pm.expect(p).to.have.property(\"title\");",
+                  "    pm.expect(p).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
         },
         {
-          "name": "Blocked by input guardrail (422)",
+          "name": "Blank query blocked by input guardrail (422)",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": "{{base_url}}/research/query",
-            "body": { "mode": "raw", "raw": "{ \"query\": \"?? !! ?? !!\" }" }
-          }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/research/query",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "query"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"   \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "422",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/query",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "query"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"   \"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://deep-research.local/problems/validation-error\",\n  \"title\": \"Invalid request\",\n  \"status\": 422,\n  \"detail\": \"The request body or parameters failed validation.\",\n  \"instance\": \"/research/query\",\n  \"request_id\": \"b34765e0bd3341d0b04d2a8343e05c14\",\n  \"errors\": [\n    {\n      \"location\": [\n        \"body\",\n        \"query\"\n      ],\n      \"message\": \"String should have at least 5 characters\",\n      \"type\": \"string_too_short\"\n    }\n  ]\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"422\", () => pm.response.to.have.status(422));",
+                  "",
+                  "pm.test(\"problem+json body\", () => {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/problem+json\");",
+                  "    const p = pm.response.json();",
+                  "    pm.expect(p).to.have.property(\"title\");",
+                  "    pm.expect(p).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Unknown run (404)",
-          "request": { "method": "GET", "url": "{{base_url}}/research/00000000-0000-0000-0000-000000000000/status" }
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/research/00000000-0000-0000-0000-000000000000/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "research",
+                "00000000-0000-0000-0000-000000000000",
+                "status"
+              ]
+            },
+            "description": ""
+          },
+          "response": [
+            {
+              "name": "404",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/research/00000000-0000-0000-0000-000000000000/status",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "research",
+                    "00000000-0000-0000-0000-000000000000",
+                    "status"
+                  ]
+                }
+              },
+              "status": "",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://deep-research.local/problems/not-found\",\n  \"title\": \"Run not found\",\n  \"status\": 404,\n  \"detail\": \"No run with id 00000000-0000-0000-0000-000000000000.\",\n  \"instance\": \"/research/00000000-0000-0000-0000-000000000000/status\",\n  \"request_id\": \"dedbc9e943fb48c48970b4ef5e96795a\"\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"404\", () => pm.response.to.have.status(404));",
+                  "",
+                  "pm.test(\"problem+json body\", () => {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/problem+json\");",
+                  "    const p = pm.response.json();",
+                  "    pm.expect(p).to.have.property(\"title\");",
+                  "    pm.expect(p).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
         }
       ]
     }

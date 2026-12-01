@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     environment: Literal["local", "ci", "production"] = "local"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_json: bool = True
+    log_stream: Literal["stdout", "stderr"] = "stdout"  # the stdio MCP server needs stderr
 
     # ----------------------------------------------------------------- database
     database_url: str = "postgresql+asyncpg://research:research@localhost:5433/research"
@@ -54,7 +55,11 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
     tavily_api_key: SecretStr | None = None
-    mcp_servers: list[str] = Field(default_factory=list)  # allowlisted MCP servers
+    mcp_servers: list[str] = Field(default_factory=list)  # allowlisted MCP servers (outbound)
+    # Inbound MCP server at /mcp: Host headers it accepts (DNS-rebinding protection).
+    mcp_allowed_hosts: list[str] = Field(
+        default_factory=lambda: ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]:*"]
+    )
     # Optional custom server definitions, JSON: {"name": {"transport": "stdio", "command": ..., "args": [...]}}
     mcp_server_configs: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
