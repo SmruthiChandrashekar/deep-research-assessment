@@ -58,8 +58,12 @@ async def smoke(query: str) -> str:
         out(f"\nsearch: {len(refs)} results\n")
         for ref in refs:
             out(f"  [{ref.number}] {ref.title} — {ref.url}\n")
-        for ref in refs[:2]:
+        useful = 0
+        for ref in refs:  # read on until two sources give evidence
+            if useful == 2:
+                break
             notes = await tools.read(ref, question=query)
+            useful += bool(notes)
             out(f"\nread [{ref.number}]: {len(notes)} verified notes\n")
             for note in notes:
                 out(f'  - {note.claim}\n    "{note.quote}"\n')
@@ -75,6 +79,9 @@ async def smoke(query: str) -> str:
 
 
 def main() -> None:
+    # Web text contains characters the Windows console code page cannot print.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     query = " ".join(sys.argv[1:]) or "How do heat pumps perform in cold climates?"
     asyncio.run(smoke(query))
 

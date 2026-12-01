@@ -12,10 +12,11 @@ from typing import Protocol
 
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from app.guardrails.runtime import SOURCE_RULE, fence_source
 from app.llm.routing import ModelRole
+from app.llm.schemas import StrictModel
 
 NOTES_PROMPT_VERSION = "notes-v1"
 
@@ -27,12 +28,12 @@ NOTES_SYSTEM = (
 )
 
 
-class EvidenceNote(BaseModel):
+class EvidenceNote(StrictModel):
     claim: str = Field(description="One specific fact, in your own words")
     quote: str = Field(description="Verbatim passage from the source supporting the claim")
 
 
-class EvidenceNotes(BaseModel):
+class EvidenceNotes(StrictModel):
     notes: list[EvidenceNote] = Field(default_factory=list, max_length=5)
 
 

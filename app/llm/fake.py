@@ -128,7 +128,19 @@ class FakeChatModel(BaseChatModel):
             return AIMessage(content="", tool_calls=[{"name": names[0], "args": args, "id": call_id}])
 
         observations = sum(isinstance(m, ToolMessage) for m in messages)
-        if "web_search" in names and observations < 2:
+        reads = sum(
+            1
+            for m in messages
+            if isinstance(m, AIMessage)
+            for c in m.tool_calls
+            if c["name"] == "read_source"
+        )
+        last = messages[-1] if messages else None
+        refused = isinstance(last, ToolMessage) and str(last.content).startswith("Not finished")
+        if refused and "read_source" in names:
+            # The finish was refused for lack of evidence: read the next source.
+            name, args = "read_source", {"source_id": reads + 1}
+        elif "web_search" in names and observations < 2:
             name, args = "web_search", {"query": question[:200] or "background"}
         elif "read_source" in names and observations < 3:
             name, args = "read_source", {"source_id": 1}

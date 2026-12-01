@@ -51,3 +51,35 @@ def test_usage_accumulates_tokens_and_cost():
     assert tracker.usage.tokens == 200
     assert tracker.usage.llm_calls == 2
     assert tracker.usage.est_cost_usd == pytest.approx(0.003)
+
+
+def test_checks_can_target_specific_limits():
+    tracker = BudgetTracker(Budget(max_searches=1), clock=FakeClock())
+    tracker.record_search()
+    tracker.check("llm_calls", "tokens", "deadline")  # searches used up: model calls still allowed
+    with pytest.raises(BudgetExceeded) as err:
+        tracker.check("searches")
+    assert err.value.limit == "searches"
+
+
+def test_reserved_searches_count_before_they_run_and_can_be_refunded():
+    tracker = BudgetTracker(Budget(max_searches=2), clock=FakeClock())
+    tracker.reserve_search()
+    tracker.reserve_search()
+    with pytest.raises(BudgetExceeded):
+        tracker.reserve_search()  # a third parallel worker is refused up front
+    tracker.refund_search()
+    tracker.reserve_search()
+    assert tracker.usage.searches == 2
+
+
+def test_grace_allows_the_final_synthesis_but_never_past_the_deadline():
+    clock = FakeClock()
+    tracker = BudgetTracker(Budget(max_llm_calls=1, deadline_seconds=10), clock=clock)
+    tracker.record_llm_call(1, 1)
+    with tracker.grace():
+        tracker.check()
+        clock.now = 10
+        with pytest.raises(BudgetExceeded) as err:
+            tracker.check()
+    assert err.value.limit == "deadline"

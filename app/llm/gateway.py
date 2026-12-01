@@ -33,9 +33,10 @@ from app.agents.base import BudgetTracker
 from app.core.config import Settings
 from app.llm.callbacks import RecordingCallbackHandler, StepLifecycle
 from app.llm.circuit_breaker import BreakerRegistry
-from app.llm.errors import ProviderUnavailable, is_retryable
+from app.llm.errors import ProviderUnavailable, is_provider_unusable, is_retryable
 from app.llm.models import ModelFactory, policy_from_settings
 from app.llm.routing import ModelRole, ModelTarget, NoRouteAvailable, RoutingDecision, RoutingPolicy
+from app.llm.token_limiter import TokenRateLimiter, estimate_tokens
 
 T = TypeVar("T", bound=BaseModel)
 Tools = Sequence[dict[str, Any] | type | Callable[..., Any] | BaseTool]
@@ -59,32 +60,67 @@ class AIGateway:
         self.breakers = breakers or BreakerRegistry(
             failure_threshold=settings.breaker_failure_threshold, reset_timeout=settings.breaker_reset_seconds
         )
+        tpm = {
+            "groq": settings.groq_tokens_per_minute,
+            "gemini": settings.gemini_tokens_per_minute,
+            "openrouter": settings.openrouter_tokens_per_minute,
+        }
+        self.tokens_per_minute = {p: limit for p, limit in tpm.items() if limit > 0}
+        self._token_limiters: dict[tuple[str, str], TokenRateLimiter] = {}
+        # How each provider produces structured output. Groq's gpt-oss models often ignore a
+        # forced tool call ("tool_use_failed"), so Groq uses native JSON-schema output.
+        self.structured_methods: dict[str, str] = {"groq": settings.groq_structured_method}
+
+    def token_limiter(self, target: ModelTarget) -> TokenRateLimiter | None:
+        """One tokens-per-minute limiter per model: providers like Groq limit each
+        model separately, so two models on one provider do not share a window."""
+        limit = self.tokens_per_minute.get(target.provider)
+        if limit is None:
+            return None
+        key = (target.provider, target.model)
+        if key not in self._token_limiters:
+            self._token_limiters[key] = TokenRateLimiter(limit)
+        return self._token_limiters[key]
 
     def for_run(self, tracker: BudgetTracker, recorder: StepLifecycle) -> RunModelGateway:
         handler = RecordingCallbackHandler(recorder, tracker, self.breakers, self.settings.model_prices)
         return RunModelGateway(self, tracker, [handler])
 
 
-def _unavailable_on_transient(inner: Runnable[Any, Any], target: ModelTarget) -> Runnable[Any, Any]:
-    """After the target's own retries, turn a transient failure into
-    ``ProviderUnavailable`` so the fallback chain moves on. Anything else
-    (bad request, invalid output, budget) passes through unchanged."""
+def _unavailable_on_failure(
+    inner: Runnable[Any, Any], target: ModelTarget, tokens: TokenRateLimiter | None
+) -> Runnable[Any, Any]:
+    """Wait for token-per-minute room, call the target (with its own retries), and
+    turn a transient failure, or a provider that cannot serve this model at all
+    (401/403/404) or this request (413), into ``ProviderUnavailable`` so the fallback chain moves on.
+    Anything else (bad request, invalid output, budget) passes through unchanged."""
+
+    def convert(exc: Exception) -> Exception:
+        if isinstance(exc, ProviderUnavailable):
+            return exc
+        if is_retryable(exc) or is_provider_unusable(exc):
+            return ProviderUnavailable(target.provider, target.model, exc)
+        return exc
 
     def call(value: Any, config: RunnableConfig) -> Any:
         try:
             return inner.invoke(value, config)
         except Exception as exc:
-            if is_retryable(exc) and not isinstance(exc, ProviderUnavailable):
-                raise ProviderUnavailable(target.provider, target.model, exc) from exc
-            raise
+            converted = convert(exc)
+            if converted is exc:
+                raise
+            raise converted from exc
 
     async def acall(value: Any, config: RunnableConfig) -> Any:
+        if tokens is not None:
+            await tokens.acquire(estimate_tokens(value))
         try:
             return await inner.ainvoke(value, config)
         except Exception as exc:
-            if is_retryable(exc) and not isinstance(exc, ProviderUnavailable):
-                raise ProviderUnavailable(target.provider, target.model, exc) from exc
-            raise
+            converted = convert(exc)
+            if converted is exc:
+                raise
+            raise converted from exc
 
     return RunnableLambda(call, afunc=acall, name=f"{target.provider}:{target.model}")
 
@@ -118,20 +154,22 @@ class RunModelGateway:
             raise ProviderUnavailable(",".join(exc.skipped) or "none", role.value, exc) from exc
 
     def _chain(
-        self, role: ModelRole, adapt: Callable[[BaseChatModel], Runnable[LanguageModelInput, Any]]
+        self,
+        role: ModelRole,
+        adapt: Callable[[BaseChatModel, ModelTarget], Runnable[LanguageModelInput, Any]],
     ) -> Runnable[LanguageModelInput, Any]:
         decision = self.decide(role)
         settings = self.gateway.settings
         links: list[Runnable[LanguageModelInput, Any]] = []
         for index, target in enumerate(decision.targets):
             model = self.gateway.factory.model(target, decision.temperature)
-            retried = adapt(model).with_retry(
+            retried = adapt(model, target).with_retry(
                 retry_if_exception_type=is_retryable,
                 stop_after_attempt=settings.llm_max_attempts,
                 wait_exponential_jitter=settings.llm_retry_initial_seconds > 0,
                 exponential_jitter_params={"initial": settings.llm_retry_initial_seconds, "max": 20},
             )
-            link = _unavailable_on_transient(retried, target).with_config(
+            link = _unavailable_on_failure(retried, target, self.gateway.token_limiter(target)).with_config(
                 run_name=f"llm:{role.value}:{target.provider}",
                 metadata={
                     "provider": target.provider,
@@ -159,22 +197,31 @@ class RunModelGateway:
         if tools:
             bound = list(tools)
             return cast(
-                Runnable[LanguageModelInput, BaseMessage], self._chain(role, lambda m: m.bind_tools(bound))
+                Runnable[LanguageModelInput, BaseMessage],
+                self._chain(role, lambda m, _t: m.bind_tools(bound)),
             )
-        return cast(Runnable[LanguageModelInput, BaseMessage], self._chain(role, lambda m: m))
+        return cast(Runnable[LanguageModelInput, BaseMessage], self._chain(role, lambda m, _t: m))
 
     async def chat(
         self, role: ModelRole, messages: LanguageModelInput, *, tools: Tools | None = None
     ) -> AIMessage:
-        self.tracker.check()
+        self.tracker.check("llm_calls", "tokens", "deadline")
         result = await self.chat_model(role, tools=tools).ainvoke(messages)
         return cast(AIMessage, result)
 
     async def structured(self, role: ModelRole, messages: LanguageModelInput, schema: type[T]) -> T:
         """Validated structured output. If the model's answer does not match the
         schema, the validation error is sent back once and the model asked again."""
-        self.tracker.check()
-        chain = self._chain(role, lambda m: m.with_structured_output(schema))
+        self.tracker.check("llm_calls", "tokens", "deadline")
+        methods = self.gateway.structured_methods
+
+        def structured_for(model: BaseChatModel, target: ModelTarget) -> Runnable[LanguageModelInput, Any]:
+            method = methods.get(target.provider)
+            if method is None:
+                return model.with_structured_output(schema)
+            return model.with_structured_output(schema, method=method)
+
+        chain = self._chain(role, structured_for)
         try:
             return cast(T, await chain.ainvoke(messages))
         except (ValidationError, OutputParserException) as err:
@@ -183,5 +230,5 @@ class RunModelGateway:
                 f"Your previous answer did not match the required schema ({str(err)[:500]}). "
                 "Answer again, filling every required field."
             )
-            self.tracker.check()
+            self.tracker.check("llm_calls", "tokens", "deadline")
             return cast(T, await chain.ainvoke([*history, repair]))

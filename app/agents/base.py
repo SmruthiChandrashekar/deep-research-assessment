@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
@@ -45,7 +45,7 @@ class Budget:
     max_searches: int = 15
     max_llm_calls: int = 40
     max_tokens: int = 200_000
-    deadline_seconds: float = 300.0
+    deadline_seconds: float = 600.0
 
     def __post_init__(self) -> None:
         for name in ("max_steps", "max_searches", "max_llm_calls", "max_tokens", "deadline_seconds"):
@@ -81,6 +81,18 @@ class BudgetTracker:
         self.usage = Usage()
         self._clock = clock
         self._started = clock()
+        self._grace = 0
+
+    @contextmanager
+    def grace(self) -> Iterator[None]:
+        """Allow the final synthesis even if gathering used up the call, search or
+        token budget, so a run that hits its budget still ends with a report. The
+        deadline is never waived."""
+        self._grace += 1
+        try:
+            yield
+        finally:
+            self._grace -= 1
 
     def elapsed(self) -> float:
         return self._clock() - self._started
@@ -98,11 +110,23 @@ class BudgetTracker:
         """Share of the tightest limit still available, 0–1. Feeds the model router."""
         return max(0.0, 1.0 - max(self._fractions_used().values()))
 
-    def check(self) -> None:
-        """Raise ``BudgetExceeded`` for the first limit that is used up."""
+    def check(self, *limits: str) -> None:
+        """Raise ``BudgetExceeded`` for the first used-up limit among ``limits``
+        (all of them when none are given). A model call checks only model calls,
+        tokens and the deadline, so running out of searches never blocks writing."""
+        wanted = set(limits) or {"llm_calls", "searches", "tokens", "deadline"}
         for limit, used in self._fractions_used().items():
-            if used >= 1.0:
+            if limit in wanted and used >= 1.0 and (limit == "deadline" or not self._grace):
                 raise BudgetExceeded(limit)
+
+    def reserve_search(self) -> None:
+        """Check and count a search before it runs, so parallel workers cannot all
+        pass the check at once. ``refund_search`` gives the slot back (cache hit)."""
+        self.check("searches", "deadline")
+        self.usage.searches += 1
+
+    def refund_search(self) -> None:
+        self.usage.searches = max(0, self.usage.searches - 1)
 
     def record_llm_call(self, tokens_in: int, tokens_out: int, cost_usd: float = 0.0) -> None:
         self.usage.llm_calls += 1
@@ -145,6 +169,14 @@ class ResearchTools(Protocol):
 
     def notes_for(self, question: str | None = None) -> list[Any]: ...
 
+    def sources(self) -> list[Any]:
+        """Every source found so far, in citation-number order."""
+        ...
+
+    def langchain_tools(self) -> list[Any]:
+        """The architecture's allowed tools as LangChain tools (for tool-calling agents)."""
+        ...
+
 
 @runtime_checkable
 class StepRecorder(Protocol):
@@ -170,6 +202,25 @@ PlanSaver = Callable[[dict[str, Any], str], Awaitable[int]]  # (plan, reason) ->
 # --------------------------------------------------------------------------- context
 
 
+@dataclass(frozen=True, slots=True)
+class ArchitectureOptions:
+    """Tuning knobs shared by the architectures, filled from settings."""
+
+    worker_fanout: int = 4  # B: sub-questions researched at once
+    sources_per_question: int = 2  # how many search results each question reads
+    max_gap_rounds: int = 1  # B: extra rounds for coverage gaps
+    critique_threshold: int = 8  # C: critic score that ends revising
+    max_revisions: int = 3  # C: revision rounds at most
+    max_nudges: int = 2  # A: replies without a tool call before stopping
+    min_sources_before_finish: int = 2  # A: sources with evidence before finish is accepted
+    max_finish_refusals: int = 2  # A: how often finish may be refused for lack of evidence
+    react_prompt_tokens: int = 2_500  # A: older tool results are shortened above this size
+
+
+class AllWorkersFailed(Exception):
+    """Architecture B: no sub-question produced any finding."""
+
+
 @dataclass(slots=True)
 class RunContext:
     run_id: uuid.UUID
@@ -181,6 +232,7 @@ class RunContext:
     guardrails: GuardrailPipeline
     set_phase: PhaseCallback
     save_plan: PlanSaver
+    options: ArchitectureOptions = field(default_factory=ArchitectureOptions)
     limitations: list[str] = field(default_factory=list)
 
     def add_limitation(self, text: str) -> None:
@@ -198,7 +250,7 @@ class ResearchArchitecture(Protocol):
     control_flow: str  # who decides the next step, in one line
     model_roles: Sequence[ModelRole]  # roles this architecture calls, for /architectures
     allowed_tools: frozenset[str]  # enforced by the tool_allowlist guardrail
-    implementation: str  # "langgraph" for the real graph, "placeholder" until Phase 7
+    implementation: str  # "langgraph"
 
     def build_graph(self, ctx: RunContext) -> CompiledStateGraph[Any, Any, Any, Any]:
         """The architecture's LangGraph graph; its shape is the architecture."""

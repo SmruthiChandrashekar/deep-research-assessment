@@ -119,10 +119,10 @@ class RoutingPolicy:
 def default_policy() -> RoutingPolicy:
     """Example policy. Model names are placeholders set from configuration in Phase 6;
     check each provider's current model list before using them."""
-    strong = ModelTarget("groq", "llama-3.3-70b-versatile", "llama", Tier.STRONG)
-    fast = ModelTarget("groq", "llama-3.1-8b-instant", "llama", Tier.FAST)
+    strong = ModelTarget("groq", "openai/gpt-oss-120b", "gpt-oss", Tier.STRONG)
+    fast = ModelTarget("groq", "openai/gpt-oss-20b", "gpt-oss", Tier.FAST)
     strong_fb = ModelTarget("openrouter", "meta-llama/llama-3.3-70b-instruct", "llama", Tier.STRONG)
-    judge = ModelTarget("gemini", "gemini-2.0-flash", "gemini", Tier.STRONG)
+    judge = ModelTarget("gemini", "gemini-3.5-flash", "gemini", Tier.STRONG)
     judge_fb = ModelTarget("openrouter", "mistralai/mistral-small", "mistral", Tier.STRONG)
 
     routes = {

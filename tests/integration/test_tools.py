@@ -15,19 +15,10 @@ from app.domain.run_state import RunPhase
 from app.llm.routing import ModelRole
 from app.orchestrator import orchestrator as orchestrator_module
 from app.orchestrator.orchestrator import RunOrchestrator
-from app.runtime import ResearchRuntime
 
 pytestmark = pytest.mark.integration
 
 QUERY = "How do heat pumps perform in cold climates?"
-
-
-@pytest.fixture
-async def runtime(app_settings):
-    rt = ResearchRuntime.build(app_settings.model_copy(update={"llm_retry_initial_seconds": 0}))
-    await rt.start()
-    yield rt
-    await rt.aclose()
 
 
 async def new_run(sessions):

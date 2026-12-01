@@ -1,0 +1,505 @@
+# The ten phases, explained
+
+How the Agentic Deep Research Platform was (and will be) built, one phase at a
+time: what each phase is for, what it produced, how it works, the decisions made
+along the way, and how it was verified.
+
+| Phase | Topic | Status |
+|------:|-------|--------|
+| 1 | Discovery, clarifying questions, assumptions | Done |
+| 2 | System architecture and design | Done |
+| 3 | Project foundation (config, Docker, CI) | Done |
+| 4 | Data model, migrations, repositories, step recorder | Done |
+| 5 | API, gateway layer, orchestrator, queue worker | Done |
+| 6 | AI gateway (models) and tool layer | Done |
+| 7 | The three agent architectures (LangGraph) | Done (verified on real providers) |
+| 8 | Observability and monitoring (OpenTelemetry, Jaeger, metrics) | Planned |
+| 9 | Evaluation and comparison (LLM judge, benchmark) | Planned |
+| 10 | Hardening, docs, Postman, MCP server, submission | Planned (Postman collection already exists) |
+
+Related reading: [WORKFLOW.md](WORKFLOW.md) (one request end to end),
+[CODEBASE.md](CODEBASE.md) (every file), [INTERVIEW_SCRIPT.md](INTERVIEW_SCRIPT.md)
+(how to present it), [ARCHITECTURE.md](ARCHITECTURE.md) (system design),
+[ARCHITECTURES.md](ARCHITECTURES.md) (the three agents), [adr/](adr/README.md).
+
+---
+
+## The big picture
+
+```mermaid
+flowchart LR
+    U["You: curl / Postman"] --> GW["API gateway layer<br/>request ID, size limit,<br/>API key, rate limit"]
+    GW --> API["FastAPI routes"]
+    API --> SVC["Research services"]
+    SVC -->|"query + run + job<br/>in one transaction"| DB[("PostgreSQL")]
+    W["Worker process"] -->|"claim job<br/>SKIP LOCKED"| DB
+    W --> ORCH["Run orchestrator<br/>state machine, deadline, cancel"]
+    ORCH --> G{"LangGraph graph"}
+    G --> A["A: ReAct"]
+    G --> B["B: plan + parallel workers"]
+    G --> C["C: draft-critique-revise"]
+    A & B & C --> AIGW["AI gateway<br/>router, retries, fallback,<br/>breakers, budgets"]
+    A & B & C --> T["Tools<br/>search, fetch, notes, MCP"]
+    AIGW --> M[("Groq / Gemini / OpenRouter / fake")]
+    T --> WEB[("Tavily / DuckDuckGo / web pages")]
+    ORCH -->|"steps, sources,<br/>plans, report"| DB
+```
+
+Two processes share one database. The **API** never runs research; it validates,
+stores and answers. The **worker** claims jobs and runs research. Everything a run
+does is written to Postgres as it happens.
+
+---
+
+## Phase 1: Discovery, clarifying questions and assumptions
+
+**Goal.** Show judgment before writing code. The brief grades "the clarifying
+questions asked before/while building".
+
+**What was produced**
+
+| File | Content |
+|------|---------|
+| [REQUIREMENTS.md](REQUIREMENTS.md) | Every requirement from the brief with an ID (R = functional, D = deliverable, C = constraint), plus our own non-functional requirements (N1–N14), each with an acceptance criterion, owning phase and status |
+| [ASSUMPTIONS.md](ASSUMPTIONS.md) | 18 ambiguities, each with the assumption made, why, and the impact if wrong |
+| [clarifications.md](clarifications.md) | The 8-question email to the hiring team, and a table for their answers |
+
+**How decisions were sorted**
+
+```mermaid
+flowchart LR
+    A["Unclear point in the brief"] --> B{"Costly to change later?"}
+    B -- yes --> D["Ask in the Day-1 email<br/>and build on a stated default"]
+    B -- no --> C{"Changes what the<br/>reviewer runs or sees?"}
+    C -- yes --> D
+    C -- no --> E["Decide and log it<br/>in ASSUMPTIONS.md"]
+    D --> E
+```
+
+**Examples of assumptions:** durable queue instead of in-process background
+tasks (A1); offline fake providers so reviewers need no keys (A2); status values
+exactly as the brief names them, with a separate `phase` field (A5); MCP is
+optional and built after the graded work (A17).
+
+**Talking point:** "I separated decisions that are cheap to reverse, which I made
+and wrote down, from consequential ones, which I asked about on day one while
+building on a stated default."
+
+---
+
+## Phase 2: System architecture and design
+
+**Goal.** Lock the design before building, so the code follows a plan a reviewer
+can read.
+
+**What was produced**
+
+- [ARCHITECTURE.md](ARCHITECTURE.md): components, request lifecycle, run state
+  machine, API gateway layer, AI gateway (router, fallback, breakers), guardrails,
+  observability and monitoring design, data model overview, API contract, failure
+  modes, scaling path, security, MCP.
+- [ARCHITECTURES.md](ARCHITECTURES.md): the three agent designs and why they are
+  structurally different.
+- Ten architecture decision records in [adr/](adr/README.md).
+- Pure-logic contracts with unit tests: run state machine, budget tracker,
+  routing policy, circuit breaker, guardrail pipeline, tool registry, report model.
+
+**The run state machine** (enforced in `app/domain/run_state.py`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: submit
+    queued --> planning: worker claims job
+    planning --> running: first research phase
+    running --> done: report passes output guardrails
+    planning --> failed: error
+    running --> failed: error or deadline
+    queued --> failed: max attempts reached
+    planning --> queued: worker lost, retry
+    running --> queued: worker lost, retry
+    queued --> cancelled: cancel
+    planning --> cancelled: cancel
+    running --> cancelled: cancel
+    done --> [*]
+    failed --> [*]
+    cancelled --> [*]
+```
+
+While `running`, a separate `phase` field shows progress: `researching`,
+`replanning`, `critiquing`, `synthesizing`.
+
+**The three architectures differ in who decides the next step**
+
+| | A · ReAct | B · Plan + parallel | C · Draft-critique-revise |
+|---|---|---|---|
+| Next step decided by | The model, every turn | A plan made up front | A critic judging a whole draft |
+| Shape | Loop | Fan-out, fan-in | Refinement loop |
+| Parallel work | None | Workers run at once | Follow-up searches per round |
+
+**Key decisions (ADRs):** Postgres job queue (001), OpenTelemetry (002), AI
+gateway with router and fallback (003), Tavily search (004), hybrid evaluation
+(005), layered guardrails (006), in-process API gateway (007), MCP (008),
+LangGraph and LangChain (009), string enums with CHECK constraints (010).
+
+**Talking point:** "The three architectures share tools, router, budgets and the
+synthesizer, and differ only in their graph, so the comparison isolates the
+architecture rather than the tooling."
+
+---
+
+## Phase 3: Project foundation
+
+**Goal.** A production-shaped skeleton where one command starts everything.
+
+```mermaid
+flowchart TB
+    subgraph compose["docker compose up"]
+        db[("db<br/>postgres:16<br/>host port 5433")]
+        migrate["migrate<br/>alembic upgrade head<br/>(runs once, exits 0)"]
+        api["api<br/>uvicorn :8000"]
+        worker["worker<br/>python -m app.worker.main"]
+        jaeger["jaeger<br/>UI :16686"]
+    end
+    db -->|healthy| migrate
+    migrate -->|"completed successfully"| api
+    migrate -->|"completed successfully"| worker
+```
+
+**What was built**
+
+| Area | Files | What it gives |
+|------|-------|---------------|
+| Dependencies | `pyproject.toml`, `uv.lock`, `.python-version` | Python 3.12, locked versions via `uv` |
+| Settings | `app/core/config.py`, `.env.example` | Typed settings; secrets hidden; the worker refuses to start without keys for the providers it needs |
+| Logging | `app/core/logging.py`, `app/core/context.py` | JSON logs with `request_id`, `run_id`, `trace_id` on every line |
+| App | `app/main.py`, `app/api/health.py` | App factory; `/health` (process up) and `/ready` (database answers, else 503) |
+| Docker | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | One image for API, worker and migrations; health checks; offline fakes when there is no `.env` |
+| Tasks | `Makefile`, `scripts/dev.ps1` | Same task names on macOS/Linux and Windows |
+| Quality | `.pre-commit-config.yaml`, `.github/workflows/ci.yml` | ruff, strict mypy, tests against Postgres, gitleaks secret scan |
+
+**Found and fixed:** a blank `GROQ_API_KEY=` counted as a key; a locally
+installed PostgreSQL on port 5432 intercepted connections, so the compose
+database moved to host port 5433.
+
+---
+
+## Phase 4: Data model and persistence
+
+**Goal.** Everything a run does is queryable afterwards (brief §3.1).
+
+```mermaid
+erDiagram
+    research_queries ||--o{ research_runs : "is run as"
+    research_queries ||--o{ comparisons : "is compared in"
+    comparisons ||--o{ research_runs : "groups"
+    research_runs ||--o{ research_plans : "versions"
+    research_runs ||--o{ research_steps : "records"
+    research_steps ||--o{ research_steps : "parent of"
+    research_runs ||--o{ sources : "found"
+    research_runs ||--o| reports : "produces"
+    research_runs ||--o{ guardrail_events : "flagged by"
+    comparisons ||--o{ evaluations : "scores"
+```
+
+Plus a `jobs` table (the queue), not linked by foreign key.
+
+**What was built:** `app/db/models.py` (10 tables), `migrations/versions/0001_initial_schema.py`,
+`app/db/repositories/*` (one module per table group), `app/agents/recorder.py`,
+`scripts/seed.py`, and a one-shot `migrate` compose service.
+
+**How a step is recorded**
+
+```mermaid
+sequenceDiagram
+    participant N as Graph node
+    participant R as RunRecorder
+    participant DB as research_steps
+    N->>R: async with recorder.step("agent.worker[0]")
+    R->>DB: INSERT status=running (parent = current step)
+    Note over N: child steps inside get this step as parent
+    N->>R: block ends (or raises)
+    R->>DB: UPDATE status=ok/error, output, latency, tokens
+```
+
+**Decisions found during the build**
+
+- Enums are strings with named CHECK constraints (ADR 010), so adding a value is
+  an ordinary migration.
+- The circular foreign key between `comparisons` and `research_runs` was silently
+  skipped by autogenerate; it is now created explicitly after both tables exist.
+- Steps are inserted when they start and completed when they end, because a child
+  finishes before its parent and the parent row must already exist.
+- A retried run continues step numbering and records the attempt number.
+
+**Verified:** migration upgrade and downgrade round-trip, `alembic check` finds no
+drift, integration tests run on a separate `research_test` database.
+
+---
+
+## Phase 5: API, gateway layer, orchestrator, worker
+
+**Goal.** Submission returns in milliseconds; research runs durably in the
+background (brief §2, §3.3).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant G as Gateway middleware
+    participant A as API route
+    participant DB as PostgreSQL
+    participant W as Worker
+    participant O as Orchestrator
+    C->>G: POST /research/query
+    G->>A: request ID, size, auth, rate limit OK
+    A->>A: validate body, input guardrails
+    A->>DB: INSERT query, run, job (one transaction)
+    A-->>C: 202 Accepted {run_id}
+    W->>DB: claim job (FOR UPDATE SKIP LOCKED)
+    W->>O: execute(run_id)
+    O->>DB: queued → planning → running → done
+    C->>A: GET /status, /result, /trace
+```
+
+**Endpoints:** `POST /research/query`, `GET /research/{id}/status`,
+`GET /research/{id}/result` (200 done, 202 running, 409 failed/cancelled),
+`GET /research/{id}/trace`, `POST /research/{id}/cancel`,
+`GET /research/architectures`, `POST /research/compare`,
+`GET /research/compare/{id}`, plus `/health`, `/ready`.
+
+**The worker's job lifecycle**
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> running: claimed (attempts + 1)
+    running --> done: handler finished
+    running --> queued: error, attempts left (backoff 10 s, 20 s, 40 s)
+    running --> failed: error, no attempts left
+    running --> queued: reaper, heartbeat older than 60 s
+    done --> [*]
+    failed --> [*]
+```
+
+**Decisions found during the build**
+
+- Cancellation without a new column: the API sets `cancelled`; a watcher in the
+  orchestrator notices within `CANCEL_POLL_SECONDS` and stops the graph.
+- The deadline uses `asyncio.wait_for`, which cancels the graph task itself.
+- Errors inside research fail the run without retrying; infrastructure errors
+  retry the job.
+- Oversized chunked bodies returned 400 instead of 413 (FastAPI wraps errors
+  raised while reading); the middleware now buffers small bodies itself.
+- `updated_at` reads crashed async SQLAlchemy (`MissingGreenlet`); server-set
+  columns are now fetched back on write (`eager_defaults`).
+
+---
+
+## Phase 6: AI gateway and tool layer
+
+**Goal.** Reliable, rate-limit-aware, cost-accounted models and tools shared by
+all architectures.
+
+**One model call, step by step**
+
+```mermaid
+flowchart TB
+    call["Node asks for a role<br/>e.g. structured(NOTES, …)"] --> budget{"Budget left?<br/>(model calls, tokens, deadline)"}
+    budget -- no --> stop["BudgetExceeded<br/>(node synthesizes early)"]
+    budget -- yes --> route["Routing policy<br/>role → ordered targets<br/>skip open breakers<br/>economy mode near budget end"]
+    route --> t1["Target 1: Groq gpt-oss<br/>token-per-minute wait<br/>with_retry on transient errors"]
+    t1 -- ok --> rec["Callback records step + span<br/>tokens, cost, breaker success"]
+    t1 -- "transient / unusable" --> t2["Target 2: next keyed provider<br/>(never the judge's family)"]
+    t2 -- ok --> rec
+    t2 -- fails --> pu["ProviderUnavailable<br/>run fails: provider_unavailable"]
+    t1 -- "400 bad request" --> ff["Fail fast<br/>(no fallback)"]
+```
+
+**Tools**
+
+| Tool | Behaviour |
+|------|-----------|
+| Search | Tavily, then DuckDuckGo; cached per query; breaker per provider |
+| Fetch | Only public http(s) addresses (SSRF guard), redirects re-checked, size and time caps, main text via trafilatura |
+| Evidence notes | Page → up to 5 claims with verbatim quotes; notes whose quote is not in the page are dropped |
+| MCP | Allowlisted servers' tools through `langchain-mcp-adapters`; output fenced as untrusted |
+
+**Offline mode.** `FakeChatModel` implements tool calling, and answers structured
+output with values built from the JSON Schema, so tests and keyless demos run
+the same code paths as real providers.
+
+**Real-provider lessons (found by running with your keys)**
+
+- Default model names had been retired: models are now settings, and a model's
+  family is detected from its name (`openai/gpt-oss-120b` → `gpt-oss`).
+- Groq's free tier limits tokens per minute: a client-side token limiter waits
+  instead of being rejected with 429.
+- `gpt-oss` sometimes ignores forced tool calls: Groq now uses native
+  `json_schema` structured output, and `tool_use_failed` is retried.
+- A retired model on a backup provider (404), or a request too large for a
+  provider (413), now moves to the next provider instead of failing the run.
+- Writers never fall back to the judge's model family, so the judge never grades
+  its own family.
+
+---
+
+## Phase 7: The three agent architectures
+
+**Goal.** Three structurally different LangGraph graphs behind one interface
+(the 25% criterion).
+
+```mermaid
+flowchart TB
+    subgraph A ["A · react"]
+        direction LR
+        a0([start]) --> a1[agent] -- tool call --> a2[tools] --> a1
+        a1 -- "text, little evidence:<br/>nudge" --> a1
+        a2 -- "finish accepted" --> a3[synthesize]
+        a1 -- "text with evidence,<br/>steps or budget spent" --> a3
+        a3 --> a4([finish])
+    end
+    subgraph B ["B · plan_parallel"]
+        direction LR
+        b0([start]) --> b1[plan] -- "Send × N" --> b2[worker] --> b3{gap_check}
+        b3 -- "gap, once" --> b2
+        b3 -- covered --> b4[synthesize] --> b5([finish])
+    end
+    subgraph C ["C · critique"]
+        direction LR
+        c0([start]) --> c1[outline] --> c2[research] --> c3[draft] --> c4{critique}
+        c4 -- "below 8" --> c5[research] --> c6[revise] --> c4
+        c4 -- "8+, max rounds,<br/>or budget" --> c7[finalize] --> c8([finish])
+    end
+    A ~~~ B ~~~ C
+```
+
+**Shared by all three** (`app/agents/common.py`): the run state, budget handling
+(`within_budget`), evidence formatting, `gather_for` (search, then read until
+enough sources gave evidence), and the synthesizer that writes the report under
+the budget's grace so a run that ran out still ends with a report.
+
+**What each architecture does**
+
+| | Nodes | Guardrails specific to it |
+|---|---|---|
+| A | `agent` decides (worker model with tools bound), `tools` executes (including `finish`), `synthesize` | step cap, repeated-search detection, tool allowlist, nudges that name unread sources, `finish_without_evidence`, a bounded prompt (`compact_history`) |
+| B | `plan` (planner, structured `Plan`), `worker` per sub-question via `Send`, `gap_check` (one extra round), `synthesize` | a failed worker adds a limitation; `all_workers_failed` only if every worker broke |
+| C | `outline`, `research`, `draft`, `critique` (critic, temperature 0), `revise`, `finalize` | revision limit, threshold, budget; each round saves a plan version with the critic's score |
+
+**After the graph** the orchestrator runs output guardrails: the report schema
+check, then citation validation (`app/agents/citations.py`), which removes any
+`[n]` pointing to a source the run never retrieved, rebuilds the citation list,
+and marks cited sources.
+
+**Budget fixes found by tests:** limits are checked by type (running out of
+searches no longer blocks writing); searches are reserved before they run so
+parallel workers cannot overshoot; budget stops are not counted as worker failures.
+
+**Verified:** each graph's shape is tested against its documented edges; each
+architecture runs end to end offline with cited reports and zero invented
+citations. On real providers (Groq `gpt-oss`, Tavily, question "How do heat
+pumps perform in cold climates?") all three finished with zero invalid citations:
+
+| Architecture | Time | Citations (valid / invalid) | Sources cited | Model calls | Searches |
+|---|---|---|---|---|---|
+| A · react (finish refused once at 1 source) | 131 s | 5 / 0 | 2 | 10 | 2 |
+| B · plan_parallel | 489 s | 38 / 0 | 16 | 26 | 10 |
+| C · critique (critic scored the first draft 8/10) | 124 s | 16 / 0 | 4 | 7 | 3 |
+
+**Found on real providers and fixed in Phase 7:** ReAct prompts grew past
+Groq's per-request limit, so the history is compacted and search snippets are
+capped; a request too large for a provider (413) now falls back instead of
+failing; the token limiter counts only what is sent; and a text answer with
+enough evidence ends the ReAct loop instead of burning nudges.
+
+---
+
+## Phase 8: Observability and monitoring (planned)
+
+**Goal.** Traces that show planning, search and synthesis as connected spans,
+not just logs (the 15% criterion), plus metrics and SLOs.
+
+**Already in place:** every step opens an OpenTelemetry span (`RunRecorder`), the
+API stores a W3C `traceparent` on each job and the worker continues it, LLM spans
+carry `gen_ai.*` and `router.*` attributes, `trace_id` is stored on the run and
+returned by `/trace`, and Jaeger runs in compose. What is missing is the SDK
+that exports those spans.
+
+```mermaid
+flowchart LR
+    subgraph api["API process"]
+        s1["span: POST /research/query"]
+    end
+    subgraph db["PostgreSQL"]
+        job["jobs.traceparent"]
+    end
+    subgraph worker["Worker process"]
+        s2["span: research.run"]
+        s3["agent.plan"] --> s4["agent.worker[i]"] --> s5["tool.web_search / tool.fetch / llm.chat"]
+    end
+    s1 -->|"inject"| job -->|"extract"| s2
+    s2 --> s3
+    worker -->|OTLP| jg["Jaeger UI :16686"]
+    api -->|OTLP| jg
+```
+
+**Planned work**
+
+1. `app/core/telemetry.py`: TracerProvider with OTLP exporter to Jaeger;
+   auto-instrument FastAPI, httpx, SQLAlchemy.
+2. Prompt previews on spans only when `TRACE_CAPTURE_CONTENT=true`.
+3. Metrics at `/metrics`: request latency, queue depth and wait, runs by status
+   and error code, model calls, tokens, cost, fallbacks, breaker state, guardrail
+   actions.
+4. Optional `monitoring` compose profile: Prometheus, Grafana dashboard, alert rules.
+
+**Done when:** one run is one connected trace in Jaeger across API and worker,
+with parallel workers visibly overlapping.
+
+---
+
+## Phase 9: Evaluation and comparison (planned)
+
+**Goal.** A concrete, stored, reproducible judgment of which architecture did
+better (20% criterion). Today `/compare` runs all three and closes the comparison
+with a placeholder summary.
+
+```mermaid
+flowchart LR
+    Q["POST /research/compare"] --> R1["run: react"] & R2["run: plan_parallel"] & R3["run: critique"]
+    R1 & R2 & R3 --> L{"last run finished?"}
+    L -- yes --> EJ["evaluate_comparison job"]
+    EJ --> D["Deterministic metrics<br/>sources, citation validity,<br/>uncited paragraphs, cost, latency"]
+    EJ --> GR["Grounding check<br/>sampled claims vs quotes"]
+    EJ --> J["Pairwise LLM judge<br/>both orders, names hidden,<br/>different model family"]
+    D & GR & J --> S["overall score, rank, winner"]
+    S --> DB[("evaluations table")]
+```
+
+**Planned work**
+
+1. `app/evaluation/metrics.py`: deterministic metrics from stored data
+   (citation stats already saved by Phase 7).
+2. `app/evaluation/judge.py`: rubric (comprehensiveness, depth, grounding,
+   relevance, clarity), pairwise in both orders, inconsistent verdicts become ties.
+3. `app/evaluation/comparator.py`: combine (60% judge, 40% deterministic),
+   rank, store, set the winner; replaces the placeholder evaluation.
+4. `scripts/benchmark.py`: ten queries, results table in `docs/EVALUATION.md`
+   (real numbers only).
+
+---
+
+## Phase 10: Hardening, documentation, submission (planned)
+
+**Goal.** A reviewer can run everything in five minutes from a fresh clone.
+
+**Already in place:** CI, gitleaks, the Postman collection
+(`postman/deep-research.postman_collection.json`), README, this guide set.
+
+**Planned work**
+
+1. End-to-end test with fake providers in CI; coverage targets.
+2. `scripts/e2e.sh` (and a PowerShell twin) as the curl version of the Postman flow.
+3. `docs/AI_USAGE.md`: where AI assistants helped and what was reviewed or corrected.
+4. Optional MCP server: the platform's operations as MCP tools at `/mcp`.
+5. Fresh-clone check, then submit the repository and the Postman collection.

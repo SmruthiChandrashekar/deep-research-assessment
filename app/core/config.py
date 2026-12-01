@@ -57,23 +57,33 @@ class Settings(BaseSettings):
     mcp_server_configs: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     # Models per provider and tier. Placeholders: check each provider's current model list.
-    groq_strong_model: str = "llama-3.3-70b-versatile"
-    groq_fast_model: str = "llama-3.1-8b-instant"
+    groq_strong_model: str = "openai/gpt-oss-120b"
+    groq_fast_model: str = "openai/gpt-oss-20b"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
     openrouter_judge_model: str = "mistralai/mistral-small-3.2-24b-instruct"
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-3.5-flash"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
 
     # Client-side rate limits, kept under each free tier (requests per minute).
     groq_requests_per_minute: int = Field(default=30, ge=1)
     gemini_requests_per_minute: int = Field(default=15, ge=1)
     openrouter_requests_per_minute: int = Field(default=20, ge=1)
+    # Client-side tokens-per-minute limits (0 = none). Groq's free tier allows about 8,000 TPM
+    # for some models; staying under it avoids 429s.
+    groq_tokens_per_minute: int = Field(default=7_500, ge=0)
+    gemini_tokens_per_minute: int = Field(default=0, ge=0)
+    openrouter_tokens_per_minute: int = Field(default=0, ge=0)
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    # Structured output on Groq: json_schema (native, reliable with gpt-oss), json_mode or function_calling.
+    # Reasoning effort for Groq-hosted gpt-oss models (low keeps hidden reasoning tokens, and
+    # so tokens-per-minute use, small).
+    groq_reasoning_effort: Literal["low", "medium", "high"] = "low"
+    groq_structured_method: Literal["json_schema", "json_mode", "function_calling"] = "json_schema"
     llm_max_attempts: int = Field(default=3, ge=1, le=6)  # tries per provider before falling back
     llm_retry_initial_seconds: float = Field(default=1.0, ge=0)  # first backoff; doubles with jitter
     breaker_failure_threshold: int = Field(default=5, ge=1)
     breaker_reset_seconds: float = Field(default=30.0, gt=0)
-    # Optional USD prices per million tokens, e.g. {"llama-3.3-70b-versatile": {"input": 0.59, "output": 0.79}}.
+    # Optional USD prices per million tokens, e.g. {"<model id>": {"input": 0.10, "output": 0.40}} (illustrative).
     # Empty means cost is reported as 0 (free tiers).
     model_prices: dict[str, dict[str, float]] = Field(default_factory=dict)
 
@@ -82,7 +92,7 @@ class Settings(BaseSettings):
     search_cache_ttl_seconds: float = Field(default=3600.0, ge=0)
     fetch_timeout_seconds: float = Field(default=15.0, gt=0)
     fetch_max_bytes: int = Field(default=2_000_000, ge=10_000)
-    notes_max_chars_per_source: int = Field(default=12_000, ge=1_000)
+    notes_max_chars_per_source: int = Field(default=6_000, ge=1_000)
 
     # ----------------------------------------------------------------- research defaults
     default_architecture: Literal["react", "plan_parallel", "critique"] = "plan_parallel"
@@ -94,6 +104,7 @@ class Settings(BaseSettings):
     job_max_attempts: int = Field(default=3, ge=1, le=10)
     cancel_poll_seconds: float = Field(default=2.0, gt=0)
     worker_fanout: int = Field(default=4, ge=1, le=16)
+    sources_per_question: int = Field(default=2, ge=1, le=10)  # sources each sub-question reads
     critique_threshold: int = Field(default=8, ge=0, le=10)
     max_revisions: int = Field(default=3, ge=1, le=10)
 

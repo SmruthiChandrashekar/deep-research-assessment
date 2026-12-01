@@ -1,0 +1,135 @@
+{
+  "info": {
+    "name": "Deep Research Platform",
+    "description": "Every endpoint of the deep research API. Run 'Submit query' first: its test script stores run_id, which the other run requests use. 'Poll status' repeats itself until the run finishes when you use the Collection Runner. Errors are application/problem+json; every response has X-Request-ID.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8000" },
+    { "key": "query", "value": "How do heat pumps perform in cold climates?" },
+    { "key": "architecture", "value": "plan_parallel" },
+    { "key": "run_id", "value": "" },
+    { "key": "comparison_id", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Liveness",
+          "request": { "method": "GET", "url": "{{base_url}}/health" },
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('200 ok', () => pm.response.to.have.status(200));"] } }]
+        },
+        {
+          "name": "Readiness (database)",
+          "request": { "method": "GET", "url": "{{base_url}}/ready" },
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('ready', () => pm.expect(pm.response.json().status).to.eql('ready'));"] } }]
+        }
+      ]
+    },
+    {
+      "name": "Research run",
+      "item": [
+        {
+          "name": "List architectures",
+          "request": { "method": "GET", "url": "{{base_url}}/research/architectures" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('three architectures', () => pm.expect(pm.response.json().map(a => a.name)).to.have.members(['react', 'plan_parallel', 'critique']));"
+          ] } }]
+        },
+        {
+          "name": "Submit query",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/research/query",
+            "body": { "mode": "raw", "raw": "{\n  \"query\": \"{{query}}\",\n  \"architecture\": \"{{architecture}}\",\n  \"budget\": { \"deadline_seconds\": 600 }\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('202 accepted', () => pm.response.to.have.status(202));",
+            "const body = pm.response.json();",
+            "pm.collectionVariables.set('run_id', body.run_id);",
+            "console.log('run_id', body.run_id);"
+          ] } }]
+        },
+        {
+          "name": "Poll status",
+          "request": { "method": "GET", "url": "{{base_url}}/research/{{run_id}}/status" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "const s = pm.response.json();",
+            "console.log(s.status, s.phase, JSON.stringify(s.progress));",
+            "if (!['done', 'failed', 'cancelled'].includes(s.status)) {",
+            "  setTimeout(() => {}, 5000);",
+            "  postman.setNextRequest(pm.info.requestName);   // repeats in the Collection Runner",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Get result",
+          "request": { "method": "GET", "url": "{{base_url}}/research/{{run_id}}/result" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 done, 202 still running, or 409 failed', () => pm.expect(pm.response.code).to.be.oneOf([200, 202, 409]));",
+            "if (pm.response.code === 200) { pm.test('no invented citations', () => pm.expect(pm.response.json().citation_stats.invalid).to.eql(0)); }"
+          ] } }]
+        },
+        {
+          "name": "Get trace",
+          "request": { "method": "GET", "url": "{{base_url}}/research/{{run_id}}/trace" }
+        },
+        {
+          "name": "Cancel run",
+          "request": { "method": "POST", "url": "{{base_url}}/research/{{run_id}}/cancel" }
+        }
+      ]
+    },
+    {
+      "name": "Compare architectures",
+      "item": [
+        {
+          "name": "Start comparison",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/research/compare",
+            "body": { "mode": "raw", "raw": "{\n  \"query\": \"{{query}}\",\n  \"budget\": { \"deadline_seconds\": 600 }\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('202 accepted', () => pm.response.to.have.status(202));",
+            "pm.collectionVariables.set('comparison_id', pm.response.json().comparison_id);"
+          ] } }]
+        },
+        {
+          "name": "Get comparison",
+          "request": { "method": "GET", "url": "{{base_url}}/research/compare/{{comparison_id}}" }
+        }
+      ]
+    },
+    {
+      "name": "Error examples",
+      "item": [
+        {
+          "name": "Unknown architecture (422)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/research/query",
+            "body": { "mode": "raw", "raw": "{ \"query\": \"{{query}}\", \"architecture\": \"magic\" }" }
+          }
+        },
+        {
+          "name": "Blocked by input guardrail (422)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/research/query",
+            "body": { "mode": "raw", "raw": "{ \"query\": \"?? !! ?? !!\" }" }
+          }
+        },
+        {
+          "name": "Unknown run (404)",
+          "request": { "method": "GET", "url": "{{base_url}}/research/00000000-0000-0000-0000-000000000000/status" }
+        }
+      ]
+    }
+  ]
+}

@@ -14,8 +14,8 @@
 | 4 Data model and persistence | Done | 10 tables, migration `0001` (round-trip and drift checked), repositories, recorder, seed; compose runs migrations before api/worker; 88 tests pass |
 | 5 API, gateway layer, orchestrator, worker | Done | All 8 endpoints, gateway middleware, guardrails, orchestrator, queue worker with reaper; placeholder LangGraph graphs run end to end; 145 tests; verified with curl in Docker |
 | 6 AI gateway and tool layer | Done | LangChain gateway (routing, retry, fallback, breakers, budgets, recording), search/fetch/verified notes, MCP tools, offline fake model; 184 tests; `make smoke` exercises the chain |
-| 7 Agent architectures (LangGraph) | Next | |
-| 8 Observability and monitoring | | |
+| 7 Agent architectures (LangGraph) | Done | Three real graphs (A cycle, B `Send` fan-out, C critic loop) with shared synthesizer and citation validation; 208 tests; all three verified on real Groq + Tavily with 0 invented citations |
+| 8 Observability and monitoring | Next | Spans and cross-process trace context already recorded; exporter, metrics and dashboards to do |
 | 9 Evaluation and comparison | | |
 | 10 Hardening, docs, Postman, MCP server, submission | | |
 
@@ -323,9 +323,34 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 
 ---
 
-## Phase 7: The three agent architectures (LangGraph)
+## Phase 7: The three agent architectures (LangGraph) ✅
 
 **Goal:** Three structurally distinct, defensible graphs behind one interface and registry. This is the 25% criterion, so it gets the most care.
+
+**What was built:** `app/agents/react.py`, `plan_parallel.py`, `critique.py` (one `StateGraph` each), `common.py` (graph base class, shared state, gathering, the shared synthesizer), `citations.py` (citation validation), `prompts.py` (versioned), the registry swap (placeholders deleted), and orchestrator changes: citation validation and cited-source marking at the output stage, `all_workers_failed` mapping, options from settings. Graph shapes are asserted by tests and served by `/research/architectures` as Mermaid generated from code. The final shapes and shared behaviour are documented in `docs/ARCHITECTURES.md` §6.
+
+**Verified on real providers** (Groq `openai/gpt-oss-120b` and `-20b`, Tavily; query "How do heat pumps perform in cold climates?"). A's final run used `gpt-oss-120b` for every role because the day's 200,000-token cap for `-20b` had been spent on earlier runs; Groq counts that cap per model.
+
+| Architecture | Result | Time | Citations (valid / invalid) | Distinct sources cited | LLM calls | Searches |
+|---|---|---|---|---|---|---|
+| B · plan_parallel | done | 489 s | 38 / 0 | 16 | 26 | 10 |
+| C · critique | done (critic scored the first draft 8/10) | 124 s | 16 / 0 | 4 | 7 | 3 |
+| A · react | done (finish refused once at 1 source; ended on 2) | 131 s | 5 / 0 | 2 | 10 | 2 |
+
+**Found by running against real providers, and fixed:**
+- **Default model names were retired.** Groq's Llama defaults and `gemini-2.0-flash`/`2.5-flash` returned 404 for the account; defaults are now `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `gemini-3.5-flash`, and model families are inferred from the model id (gpt-oss is not Llama), which the judge-independence check depends on.
+- **gpt-oss ignored forced tool calls** (`400 tool_use_failed`), which LangChain's default structured output relies on. Groq now uses native JSON-schema output (`GROQ_STRUCTURED_METHOD`), and `tool_use_failed` is retryable.
+- **A model echoed the JSON Schema back,** which parsed silently as "no notes". Model-facing schemas now reject unknown fields (`StrictModel`), so the repair retry kicks in.
+- **Free-tier throughput:** Groq limits tokens per minute *per model* (~8,000). Token limits are now kept per model, gpt-oss reasoning is set to low (it spent 1,000–1,900 hidden tokens on simple extraction), page excerpts for notes are 6,000 characters, and the default deadline is 600 s.
+- **A broken fallback killed good runs:** a retired Gemini model (404) behind a briefly rate-limited Groq failed the run. Providers that cannot serve the model (401/403/404) are now skipped without retries.
+- **The judge could grade its own family:** writers could fall back to Gemini, the judge. Writer fallbacks now exclude the judge's model family.
+- **Budget limits blocked the wrong work:** a spent search budget blocked model calls, and parallel workers could all pass the search check at once. Checks are now per limit type, searches reserve their slot, and a budget-limited B ends with a report instead of `all_workers_failed`.
+- **Failed pages cost questions their evidence:** gathering now reads on past 404s and login walls (pages under 300 characters skip the notes call).
+- **A finished without reading anything** (3 searches, then `finish`, so an uncited report). New guardrail `finish_without_evidence`: `finish` is refused, at most twice, until two sources have given evidence; `finish` now goes through the tools node (new `tools → synthesize` edge).
+- **A's prompt outgrew the model:** ReAct's history grows every turn, and one request (8,944 tokens) passed Groq's 8,000 tokens-per-minute cap for `gpt-oss-20b`; the 413 then failed the run. A now compacts its history before each call (`compact_history`: oldest tool results are shortened, search results keep their numbered titles, every tool call keeps its reply, the newest two results stay whole; `react_prompt_tokens`), and a 413 counts as "this provider cannot serve this request", so the chain falls back instead of failing.
+- **A was throttled into its deadline:** with ~4,400-token prompts only one call fit in Groq's per-minute window, so each turn waited ~58 s and a 10-turn run hit the 600 s deadline after 6 searches and 2 reads. A now sends 200-character snippets (the full page comes from `read_source`), compacts above 2,500 tokens, and its prompt (`agents-v2`) asks it to read the best one or two results after each search. The limiter's estimate also counted message metadata (usage, hidden reasoning), which over-throttled; it now counts only what is sent.
+- **A ended by writing text instead of calling `finish`** (`<final>… no further research is needed</final>`), which used up its nudges and bypassed `finish_without_evidence`, giving a one-source report. Forcing a tool call (`tool_choice`) was tried and rejected: Groq answers a model that still wants to reply in text with `400 tool_use_failed`, which failed the run. Instead a text reply is treated as an implicit finish under the same evidence rule (`agent.text_as_finish` when at least two sources gave evidence), and otherwise the nudge names unread sources to read.
+- **A critique loop stop reason is recorded** on every round (`agent.critique_decision`), which is how a typo in an edit that lowered `max_revisions` was caught.
 
 **Shared pieces:** `ResearchArchitecture` protocol, `ArchitectureRegistry` (powers `/architectures`), `RunContext`, a shared typed state (`query`, `notes`, `sources`, `limitations` with `operator.add` reducers, `report`), budget checks at the start of every node (a spent budget routes to synthesis instead of failing), `recursion_limit` from the step budget, and one shared `synthesize` node that produces the `ResearchReport` model (`app/domain/report.py`): title, executive summary, ≥ 2 sections with `[n]` markers, key findings, limitations, open questions, citations (`number`, `source_id`, `url`, `title`).
 
@@ -335,7 +360,7 @@ Dockerfile · docker-compose.yml · Makefile · pyproject.toml · uv.lock · ale
 - Graph: `START → agent ⇄ tools → synthesize → END`, with a conditional edge from `agent` (tool call → `tools`; `finish` or budget → `synthesize`).
 - State adds `messages` with the `add_messages` reducer; the model is `chat_model("worker").bind_tools([web_search, read_source, finish])`.
 - Planning is implicit: the first action is saved as plan v1.
-- Guardrails: repeated-search detection, scratchpad compression near the context limit, step cap.
+- Guardrails: repeated-search detection, prompt compaction above `react_prompt_tokens` (built in Phase 7), step cap, `finish_without_evidence`.
 - **Tradeoff:** lowest overhead, adapts mid-course, but sequential and dependent on the model's tool-use discipline.
 
 ### B. Planner + parallel workers (`app/agents/plan_parallel.py`)

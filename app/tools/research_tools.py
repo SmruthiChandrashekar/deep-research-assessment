@@ -47,6 +47,9 @@ class Note:
     quote: str
 
 
+MIN_TEXT_CHARS = 300  # pages shorter than this rarely hold evidence (login walls, script-only pages)
+
+
 class UnknownSource(LookupError):
     pass
 
@@ -101,11 +104,15 @@ class RunTools:
     # ------------------------------------------------------------------ ResearchTools
 
     async def search(self, query: str) -> list[SourceRef]:
-        self.tracker.check()
+        self.tracker.reserve_search()
         async with self.recorder.step(StepType.SEARCH, "tool.web_search", {"query": query}) as step:
-            outcome = await self.search_service.search(query, self.settings.search_results_per_query)
-            if not outcome.cached:
-                self.tracker.record_search()
+            try:
+                outcome = await self.search_service.search(query, self.settings.search_results_per_query)
+            except BaseException:
+                self.tracker.refund_search()
+                raise
+            if outcome.cached:
+                self.tracker.refund_search()  # cached results cost no quota
             refs = []
             async with self.sessions() as session, session.begin():
                 for result in outcome.results:
@@ -146,6 +153,15 @@ class RunTools:
                 content_excerpt=page.text[:2_000],
                 content_hash=page.content_hash,
             )
+        if len(page.text) < MIN_TEXT_CHARS:
+            async with self.recorder.step(
+                StepType.GUARDRAIL, "tool.skip_thin_page", {"n": ref.number}
+            ) as skip:
+                skip.output = {
+                    "chars": len(page.text),
+                    "reason": "too little text (login wall or script-only page)",
+                }
+            return []
         verified, dropped = await extract_notes(
             self.model,
             question=question,
@@ -227,7 +243,11 @@ class RunTools:
         ]
         tools = [t for t in native if t.name in self.allowed_tools]
         if self.registry is not None:
-            tools.extend(t for t in self.registry.langchain_tools() if t.name in self.allowed_tools)
+            # "mcp:*" in an architecture's allowlist admits every allowlisted MCP server's tools.
+            admit_all = "mcp:*" in self.allowed_tools
+            tools.extend(
+                t for t in self.registry.langchain_tools() if admit_all or t.name in self.allowed_tools
+            )
         return tools
 
     async def call_registered(self, name: str, arguments: dict[str, Any]) -> Any:

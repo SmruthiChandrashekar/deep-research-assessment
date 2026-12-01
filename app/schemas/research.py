@@ -24,7 +24,7 @@ class BudgetIn(BaseModel):
     max_searches: int = Field(15, ge=1, le=60)
     max_llm_calls: int = Field(40, ge=1, le=150)
     max_tokens: int = Field(200_000, ge=1_000, le=2_000_000)
-    deadline_seconds: int = Field(300, ge=30, le=1_800)
+    deadline_seconds: int = Field(600, ge=30, le=1_800)
 
     def to_domain(self) -> Budget:
         return Budget(**self.model_dump())

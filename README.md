@@ -8,13 +8,13 @@ PostgreSQL and traced with OpenTelemetry.
 **Stack:** Python 3.12 · FastAPI · PostgreSQL 16 · SQLAlchemy 2.0 (async) ·
 LangGraph · LangChain · OpenTelemetry · uv
 
-> **Status:** Phases 1–6 done. The API, gateway layer, guardrails, orchestrator,
+> **Status:** Phases 1–7 done. The API, gateway layer, guardrails, orchestrator,
 > queue worker, AI gateway (LangChain models with routing, retries, fallback and
-> circuit breakers) and tools (search, safe fetch, verified evidence notes, MCP)
-> all work. The three architectures still run as **placeholder LangGraph graphs**
-> (real graph shapes, stub nodes that make no model or search calls, clearly
-> labelled in each report) until Phase 7 wires their nodes to the gateway and
-> tools. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+> circuit breakers), tools (search, safe fetch, verified evidence notes, MCP) and
+> the three LangGraph architectures all work and produce cited reports. Next:
+> exporting traces and metrics (Phase 8) and the LLM-judge comparison (Phase 9).
+> Start with [docs/PHASES.md](docs/PHASES.md) and [docs/WORKFLOW.md](docs/WORKFLOW.md);
+> plan in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Design at a glance
 
@@ -193,3 +193,7 @@ keys. Pre-commit runs ruff and gitleaks before every commit.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: components, lifecycle, gateways, router, guardrails, observability, MCP |
 | [docs/ARCHITECTURES.md](docs/ARCHITECTURES.md) | The three agent architectures, their LangGraph graphs and expected tradeoffs |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records 001–010 |
+| [docs/PHASES.md](docs/PHASES.md) | Every phase (1–10) explained with diagrams |
+| [docs/WORKFLOW.md](docs/WORKFLOW.md) | One request end to end, file by file, with an example |
+| [docs/CODEBASE.md](docs/CODEBASE.md) | Every file in the repository and what it does |
+| [docs/INTERVIEW_SCRIPT.md](docs/INTERVIEW_SCRIPT.md) | How to present the project, demo steps, and likely questions |

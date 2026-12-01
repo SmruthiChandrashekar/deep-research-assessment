@@ -218,47 +218,63 @@ most LLM calls (draft, critique and revision each round). Risk of hedged,
 over-qualified prose; the critic can also be too easily satisfied, which is why
 the threshold is configurable.
 
-## 6. LangGraph implementation
+## 6. LangGraph implementation (as built)
 
-All three graphs read and write a typed state. Fields shared by every graph:
+Code: [app/agents/react.py](../app/agents/react.py),
+[plan_parallel.py](../app/agents/plan_parallel.py),
+[critique.py](../app/agents/critique.py); shared pieces in
+[common.py](../app/agents/common.py). `GET /research/architectures` returns each
+graph as Mermaid generated from the code, and a unit test asserts every node and
+edge below, so this section cannot drift from the code.
 
-```python
-class BaseResearchState(TypedDict):
-    query: str
-    notes: Annotated[list[EvidenceNote], operator.add]  # appended by any node
-    sources: Annotated[list[SourceRef], operator.add]
-    limitations: Annotated[list[str], operator.add]
-    report: ResearchReport | None
-```
+All three graphs share one typed state (`ResearchState`); each uses the fields it
+needs. Evidence notes and sources live in the run's tools (`RunTools`), not in the
+graph state, so every architecture sees the same numbered sources.
 
 | | A · `react` | B · `plan_parallel` | C · `critique` |
 |---|---|---|---|
-| Extra state | `messages` (with the `add_messages` reducer) | `plan`, `findings: Annotated[list[SubFinding], operator.add]` | `outline`, `draft`, `critique`, `round` |
-| Nodes | `agent`, `tools`, `synthesize` | `plan`, `worker`, `gap_check`, `synthesize` | `outline`, `research`, `draft`, `critique`, `revise` |
-| Edges | `START→agent`; `agent→tools` if the model called a tool, `agent→synthesize` on `finish` or budget; `tools→agent` | `START→plan`; `plan→worker` once per sub-question via `Send`; `worker→gap_check`; `gap_check→worker` (one extra round) or `→synthesize` | `START→outline→research→draft→critique`; `critique→research` if the score is below threshold and rounds remain, else `→END`; `research→revise→critique` |
-| Concurrency | none | LangGraph runs `Send` branches in parallel; `WORKER_FANOUT` caps them | follow-up searches inside `research` run with `asyncio.gather` |
-| Hard stop | `recursion_limit` from the step budget | same | same |
+| State it uses | `messages` (`add_messages`), `turns`, `nudges`, `searched`, `finished` | `plan`, `findings` (`operator.add`), `pending`, `gap_round` | `outline`, `queries`, `draft`, `critique`, `rounds`, `done` |
+| Nodes | `agent`, `tools`, `synthesize` | `plan`, `worker`, `gap_check`, `synthesize` | `outline`, `research`, `draft`, `critique`, `revise`, `finalize` |
+| Edges | `agent→tools` (tool call), `agent→agent` (no tool, nudged), `agent→synthesize` (finish, step cap, budget); `tools→agent` | `plan→worker` once per sub-question via `Send`; `worker→gap_check`; `gap_check→worker` via `Send` (one extra round) or `→synthesize` | `outline→research→draft→critique`; `critique→research` (gaps remain) or `→finalize`; `research→revise` once a draft exists; `revise→critique` |
+| Concurrency | none | `Send` branches in parallel, capped by `WORKER_FANOUT` (`max_concurrency`) | follow-up queries of one round in parallel |
+| Model roles | `worker` decides; `notes`; `synthesizer` | `planner`, `worker`, `notes`, `synthesizer` | `planner`, `critic`, `notes`, `synthesizer` |
+| Specific guardrails | step cap, `repeat_action`, `tool_allowlist`, nudge limit, `finish_without_evidence`, prompt compaction | plan size 2–5, partial failure tolerated, `all_workers_failed` only if every worker broke | revision limit, threshold, every stop reason recorded |
 
 ```mermaid
 flowchart LR
     subgraph A [A · react]
         a0([START]) --> a1[agent] -- tool call --> a2[tools] --> a1
-        a1 -- finish / budget --> a3[synthesize] --> a4([END])
+        a1 -- no tool --> a1
+        a1 -- finish / cap / budget --> a3[synthesize] --> a4([END])
     end
     subgraph B [B · plan_parallel]
         b0([START]) --> b1[plan] -- "Send × N" --> b2[worker] --> b3{gap_check}
-        b3 -- "gap, once" --> b2
+        b3 -- "Send × M, once" --> b2
         b3 -- covered --> b4[synthesize] --> b5([END])
     end
     subgraph C [C · critique]
         c0([START]) --> c1[outline] --> c2[research] --> c3[draft] --> c4{critique}
-        c4 -- "score below 8" --> c5[research] --> c6[revise] --> c4
-        c4 -- "score 8+ or max rounds" --> c7([END])
+        c4 -- "gaps" --> c5[research] --> c6[revise] --> c4
+        c4 -- "score ≥ 8, no gaps, round limit or budget" --> c7[finalize] --> c8([END])
     end
 ```
 
-Budget checks run at the start of every node. When a node finds the budget spent,
-it routes straight to synthesis (A, B) or ends the loop (C) instead of raising.
+**Shared behaviour**
+
+- **Gathering** (`gather_for`): search, then read new results until two sources
+  gave evidence; pages that fail (404, login walls, too little text) do not count.
+- **Synthesis** (`synthesize`): one prompt for every architecture; evidence first,
+  every paragraph cites `[n]`; runs under the budget's *grace* so a run that used
+  its budget while gathering still ends with a report (the deadline is never waived).
+- **Citations** (orchestrator, output stage): markers pointing at sources the run
+  never retrieved are removed and counted; the citation list is rebuilt from what
+  remains; cited sources are marked in the database.
+- **Budgets:** model calls check only model-call, token and deadline limits;
+  searches check only search and deadline limits, and reserve their slot before
+  running so parallel workers cannot overshoot. A spent budget ends gathering and
+  moves to synthesis, with a limitation in the report.
+- **Schemas** the model fills reject unknown fields, so an answer that echoes the
+  schema triggers the repair retry instead of parsing as empty.
 
 ## 7. Expected comparison (to be replaced with measurements)
 

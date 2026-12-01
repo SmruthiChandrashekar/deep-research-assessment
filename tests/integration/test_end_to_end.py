@@ -40,14 +40,21 @@ async def test_run_completes_end_to_end(client, worker, architecture):
     body = result.json()
     assert body["architecture"] == architecture
     assert body["query"] == QUERY
-    assert len(body["report"]["sections"]) == 2
-    assert body["markdown"].startswith("# Placeholder report")
+    assert len(body["report"]["sections"]) >= 2
+    # Offline evidence is cited, every citation points to a stored source, none was invented.
+    assert body["citation_stats"]["valid"] > 0
+    assert body["citation_stats"]["invalid"] == 0
+    cited = {s["citation_number"] for s in body["sources"] if s["cited"]}
+    assert cited == {c["number"] for c in body["report"]["citations"]}
+    assert body["usage"]["llm_calls"] > 0
+    assert body["usage"]["searches"] > 0
 
     trace = (await client.get(f"/research/{run_id}/trace")).json()
     [root] = trace["steps"]
     assert root["name"] == "research.run"
     assert root["status"] == "ok"
-    assert root["children"], "graph nodes nest under the run's root step"
+    names = {step["name"] for step in flatten(trace["steps"])}
+    assert {"tool.web_search", "tool.fetch", "llm.chat"} <= names
     assert all(step["status"] == "ok" for step in flatten(trace["steps"]))
     assert trace["plans"][0]["version"] == 1
 
@@ -60,8 +67,11 @@ async def test_parallel_workers_nest_under_the_root_in_the_trace(client, worker)
     trace = (await client.get(f"/research/{run_id}/trace")).json()
     [root] = trace["steps"]
     workers = [c for c in root["children"] if c["name"].startswith("agent.worker")]
-    assert len(workers) == 2
-    assert all(len(w["children"]) == 1 for w in workers)
+    assert len(workers) >= 2
+    for w in workers:
+        child_names = {c["name"] for c in w["children"]}
+        # Each worker's searches, page reads and model calls nest under that worker.
+        assert {"tool.web_search", "tool.fetch", "llm.chat"} <= child_names
 
 
 async def test_compare_runs_every_architecture_then_closes_the_comparison(client, worker):

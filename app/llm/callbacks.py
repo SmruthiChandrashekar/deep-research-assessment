@@ -19,7 +19,7 @@ from app.agents.base import BudgetTracker
 from app.agents.recorder import OpenStep
 from app.domain.enums import StepType
 from app.llm.circuit_breaker import BreakerRegistry
-from app.llm.errors import is_retryable
+from app.llm.errors import is_provider_unusable, is_retryable
 
 
 class StepLifecycle(Protocol):
@@ -103,7 +103,7 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        self.tracker.check()
+        self.tracker.check("llm_calls", "tokens", "deadline")
         md = metadata or {}
         provider = str(md.get("provider", "unknown"))
         model = md.get("model") or (serialized.get("kwargs") or {}).get("model_name")
@@ -150,7 +150,7 @@ class RecordingCallbackHandler(AsyncCallbackHandler):
         if entry is None:
             return
         step, provider = entry
-        if is_retryable(error):
+        if is_retryable(error) or is_provider_unusable(error):
             self.breakers.get(provider).record_failure()
         await self.recorder.end(step, error=error)
 

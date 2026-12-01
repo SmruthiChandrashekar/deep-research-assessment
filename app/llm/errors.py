@@ -42,8 +42,28 @@ def status_code_of(exc: BaseException) -> int | None:
     return value if isinstance(value, int) else None
 
 
+# 413: the request is larger than this provider accepts at all (Groq: one request above
+# the per-minute token limit). Retrying cannot help; a provider with larger limits can.
+UNUSABLE_STATUS = frozenset({401, 403, 404, 413})
+_UNUSABLE_NAME_HINTS = ("NotFound", "PermissionDenied", "Authentication", "Unauthorized", "TooLarge")
+
+
+def is_provider_unusable(exc: BaseException) -> bool:
+    """Wrong key, no access, a retired model, or a request too large for this
+    provider: retrying the same provider is pointless, but the next provider in the
+    chain may work."""
+    status = status_code_of(exc)
+    if status is not None:
+        return status in UNUSABLE_STATUS
+    return any(hint in type(exc).__name__ for hint in _UNUSABLE_NAME_HINTS)
+
+
 def is_retryable(exc: BaseException) -> bool:
     if isinstance(exc, ProviderUnavailable | TransientProviderError):
+        return True
+    # A model that ignores a forced tool call (Groq: 400 "tool_use_failed") often
+    # complies on the next attempt.
+    if "tool_use_failed" in str(exc):
         return True
     if isinstance(exc, httpx.TimeoutException | httpx.TransportError | TimeoutError | ConnectionError):
         return True

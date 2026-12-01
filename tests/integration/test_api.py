@@ -134,8 +134,8 @@ async def test_architectures_lists_three_with_generated_graphs(client):
     items = {a["name"]: a for a in response.json()}
     assert set(items) == {"react", "plan_parallel", "critique"}
     assert "worker" in items["plan_parallel"]["graph_mermaid"]
-    assert items["react"]["allowed_tools"] == ["finish", "read_source", "web_search"]
-    assert items["critique"]["default_budget"]["deadline_seconds"] == 300
+    assert items["react"]["allowed_tools"] == ["finish", "mcp:*", "read_source", "web_search"]
+    assert items["critique"]["default_budget"]["deadline_seconds"] == 600
 
 
 async def test_openapi_documents_every_research_route(client):

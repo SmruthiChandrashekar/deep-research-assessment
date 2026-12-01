@@ -1,16 +1,14 @@
-"""The architectures callers can choose, by name.
-
-Phase 5 registers the placeholder graphs; Phase 7 swaps in the real ones without
-changing anything that reads the registry.
-"""
+"""The architectures callers can choose, by name (docs/ARCHITECTURES.md)."""
 
 from __future__ import annotations
 
 from app.agents.base import ResearchArchitecture
-from app.agents.placeholders import PlaceholderCritique, PlaceholderPlanParallel, PlaceholderReact
+from app.agents.critique import CritiqueArchitecture
+from app.agents.plan_parallel import PlanParallelArchitecture
+from app.agents.react import ReactArchitecture
 
 ARCHITECTURES: dict[str, ResearchArchitecture] = {
-    a.name: a for a in (PlaceholderReact(), PlaceholderPlanParallel(), PlaceholderCritique())
+    a.name: a for a in (ReactArchitecture(), PlanParallelArchitecture(), CritiqueArchitecture())
 }
 
 

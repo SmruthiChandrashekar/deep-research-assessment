@@ -182,7 +182,8 @@ def test_keyed_providers_become_fallbacks_and_judge_differs_from_writers():
             openrouter_api_key="o",
         )
     )
-    assert [t.provider for t in policy.resolve(ModelRole.PLANNER).targets] == ["groq", "openrouter", "gemini"]
+    # Gemini has a key but is the judge's family, so it is never a writer fallback.
+    assert [t.provider for t in policy.resolve(ModelRole.PLANNER).targets] == ["groq", "openrouter"]
     judge = policy.resolve(ModelRole.JUDGE).targets
     assert judge[0].provider == "gemini"
     assert all(t.family != "llama" for t in judge)
@@ -192,9 +193,135 @@ def test_providers_without_keys_are_not_used_as_fallbacks():
     policy = policy_from_settings(
         settings(llm_provider="groq", judge_provider="gemini", groq_api_key="g", gemini_api_key="m")
     )
-    assert [t.provider for t in policy.resolve(ModelRole.PLANNER).targets] == ["groq", "gemini"]
+    assert [t.provider for t in policy.resolve(ModelRole.PLANNER).targets] == ["groq"]
 
 
 def test_same_family_for_judge_and_writers_is_refused_at_startup():
     with pytest.raises(RoutingPolicyError, match="share the model family"):
         policy_from_settings(settings(llm_provider="gemini", judge_provider="gemini", gemini_api_key="m"))
+
+
+@pytest.mark.parametrize(
+    ("model", "family"),
+    [
+        ("openai/gpt-oss-120b", "gpt-oss"),
+        ("llama-3.3-70b-versatile", "llama"),
+        ("meta-llama/llama-3.3-70b-instruct", "llama"),
+        ("qwen/qwen3.8-27b", "qwen"),
+        ("gemini-2.5-flash", "gemini"),
+        ("mistralai/mistral-small-3.2-24b-instruct", "mistral"),
+    ],
+)
+def test_model_family_comes_from_the_model_not_the_host(model, family):
+    from app.llm.models import model_family
+
+    assert model_family(model) == family
+
+
+def test_groq_hosted_gpt_oss_with_gemini_judge_is_a_valid_policy():
+    policy = policy_from_settings(
+        settings(llm_provider="groq", judge_provider="gemini", groq_api_key="g", gemini_api_key="m")
+    )
+    assert policy.resolve(ModelRole.PLANNER).targets[0].family == "gpt-oss"
+    assert policy.resolve(ModelRole.JUDGE).targets[0].family == "gemini"
+
+
+def test_a_provider_that_cannot_serve_the_model_is_skipped_for_the_next_one():
+    class ModelNotFound(Exception):
+        status_code = 404
+
+    class Retired(FakeChatModel):
+        def _generate(self, *args, **kwargs):
+            raise ModelNotFound("model retired")
+
+    models = {"model-a": Retired(model_name="model-a"), "model-b": FakeChatModel(model_name="model-b")}
+    gateway, llm, recorder, _ = make_gateway(models)
+    run(llm.chat(ModelRole.PLANNER, "question"))
+    assert [c.model for c in recorder.named("llm.chat")] == ["model-a", "model-b"]  # no retries on a 404
+    assert gateway.breakers.get("fake-a").consecutive_failures == 1
+
+
+def test_forced_tool_refusals_are_retried():
+    from app.llm.errors import is_retryable
+
+    class BadRequest(Exception):
+        status_code = 400
+
+    assert is_retryable(BadRequest("Error code: 400 - {'code': 'tool_use_failed'}"))
+    assert not is_retryable(BadRequest("context length exceeded"))
+
+
+def test_token_limiter_waits_for_the_window_instead_of_overspending():
+    from app.llm.token_limiter import TokenRateLimiter
+
+    now = {"t": 0.0}
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+        now["t"] += seconds
+
+    limiter = TokenRateLimiter(1000, clock=lambda: now["t"], sleep=fake_sleep)
+
+    async def go():
+        assert await limiter.acquire(600) == 0
+        assert await limiter.acquire(300) == 0
+        waited = await limiter.acquire(300)  # 1200 > 1000: wait for the first to expire
+        return waited
+
+    waited = run(go())
+    assert waited == pytest.approx(60.05)
+    assert slept == [pytest.approx(60.05)]
+
+
+def test_token_limits_are_kept_per_model_not_per_provider():
+    s = settings(groq_api_key="g", groq_tokens_per_minute=8000)
+    gateway = AIGateway(
+        s,
+        policy=policy_from_settings(s.model_copy(update={"llm_provider": "groq", "judge_provider": "fake"})),
+    )
+    strong = ModelTarget("groq", "openai/gpt-oss-120b", "gpt-oss", Tier.STRONG)
+    fast = ModelTarget("groq", "openai/gpt-oss-20b", "gpt-oss", Tier.FAST)
+    assert gateway.token_limiter(strong) is gateway.token_limiter(strong)
+    assert gateway.token_limiter(strong) is not gateway.token_limiter(fast)
+    assert gateway.token_limiter(JUDGE) is None  # no limit configured for that provider
+
+
+def test_gpt_oss_on_groq_gets_low_reasoning_effort():
+    s = settings(groq_api_key="g")
+    model = ModelFactory(s).model(ModelTarget("groq", "openai/gpt-oss-20b", "gpt-oss", Tier.FAST), 0.0)
+    other = ModelFactory(s).model(ModelTarget("groq", "qwen/qwen3.8-27b", "qwen", Tier.FAST), 0.0)
+    assert model.reasoning_effort == "low"
+    assert other.reasoning_effort is None
+
+
+def test_a_request_too_large_for_one_provider_falls_back_to_the_next():
+    class RequestTooLarge(Exception):
+        status_code = 413
+
+    class Small(FakeChatModel):
+        def _generate(self, *args, **kwargs):
+            raise RequestTooLarge("Request too large for model on tokens per minute")
+
+    models = {"model-a": Small(model_name="model-a"), "model-b": FakeChatModel(model_name="model-b")}
+    _, llm, recorder, _ = make_gateway(models)
+    run(llm.chat(ModelRole.PLANNER, "question"))
+    assert [c.model for c in recorder.named("llm.chat")] == ["model-a", "model-b"]  # no retries on a 413
+
+
+def test_token_estimate_counts_what_is_sent_not_message_metadata():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.llm.token_limiter import estimate_tokens
+
+    reply = AIMessage(
+        "",
+        tool_calls=[{"name": "web_search", "args": {"query": "heat pumps"}, "id": "c1"}],
+        additional_kwargs={"reasoning_content": "x" * 8_000},
+        response_metadata={"token_usage": {"prompt_tokens": 1}, "model_name": "m" * 2_000},
+    )
+    plain = estimate_tokens([HumanMessage("q" * 400)], output_allowance=0)
+    with_reply = estimate_tokens([HumanMessage("q" * 400), reply], output_allowance=0)
+    assert plain == 100
+    assert with_reply - plain < 50  # the tool call counts; reasoning and metadata do not
+    assert estimate_tokens("x" * 400, output_allowance=0) == 100

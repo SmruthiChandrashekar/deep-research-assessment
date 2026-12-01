@@ -308,6 +308,15 @@ Two routing rules beyond the table:
   and the router skips that provider for 30 seconds. Then it allows one probe
   call (half-open): success closes it, failure reopens it. State changes are
   logged and counted as metrics.
+- **Providers that cannot serve the model or the request** (401, 403, 404: wrong key, no
+  access, a retired model; 413: a request larger than the provider accepts) are skipped
+  without retries and the chain moves on; they also count against the
+  breaker.
+- **Writers never fall back to the judge's model family**, so the judge cannot end up
+  grading a report its own family wrote.
+- **Free-tier throughput:** a tokens-per-minute limiter per *model* (Groq limits each
+  model separately), low reasoning effort for Groq-hosted gpt-oss models, and Groq's
+  native JSON-schema mode for structured output (its forced tool calls are unreliable).
 - **Search fallback:** Tavily first, DuckDuckGo second, with the same breaker logic.
 - **Offline fallback:** `fake` providers for LLM and search return deterministic
   output for tests, CI and keyless demos.

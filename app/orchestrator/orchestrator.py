@@ -28,6 +28,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.base import (
+    AllWorkersFailed,
+    ArchitectureOptions,
     Budget,
     BudgetTracker,
     ModelGateway,
@@ -36,6 +38,7 @@ from app.agents.base import (
     ResearchTools,
     RunContext,
 )
+from app.agents.citations import validate_citations
 from app.agents.recorder import RunRecorder
 from app.agents.registry import UnknownArchitecture, get_architecture
 from app.core.context import run_id_var
@@ -44,7 +47,7 @@ from app.db.models import ResearchQuery
 from app.domain.enums import StepType
 from app.domain.report import ResearchReport
 from app.domain.run_state import FailureCode, InvalidTransition, RunPhase, RunStatus, is_terminal
-from app.guardrails.base import GuardrailPipeline, Stage
+from app.guardrails.base import Action, GuardrailPipeline, GuardrailResult, Stage
 from app.guardrails.output import output_guardrails
 from app.llm.errors import ProviderUnavailable
 from app.orchestrator.collaborators import UnavailableModelGateway, UnavailableTools
@@ -146,6 +149,7 @@ class RunOrchestrator:
             guardrails=GuardrailPipeline(),
             set_phase=self._phase_setter(run_id),
             save_plan=recorder.save_plan,
+            options=self._options(),
         )
 
         try:
@@ -164,6 +168,10 @@ class RunOrchestrator:
                 f"Deadline of {budget.deadline_seconds:.0f} s reached.",
                 usage=self._usage(tracker),
             )
+        except AllWorkersFailed as exc:
+            return await self._fail(
+                run_id, FailureCode.ALL_WORKERS_FAILED, str(exc), usage=self._usage(tracker)
+            )
         except (ProviderUnavailable, SearchUnavailable) as exc:
             return await self._fail(
                 run_id, FailureCode.PROVIDER_UNAVAILABLE, str(exc), usage=self._usage(tracker)
@@ -176,7 +184,7 @@ class RunOrchestrator:
                 run_id, FailureCode.INTERNAL_ERROR, f"{type(exc).__name__}: {exc}", usage=self._usage(tracker)
             )
 
-        return await self._finish(run_id, report, tracker)
+        return await self._finish(run_id, report, ctx)
 
     async def _run_graph(
         self, run_id: uuid.UUID, architecture: ResearchArchitecture, ctx: RunContext, deadline: float
@@ -204,21 +212,37 @@ class RunOrchestrator:
                 graph_task.cancel()
                 return
 
-    async def _finish(self, run_id: uuid.UUID, report: ResearchReport, tracker: BudgetTracker) -> RunStatus:
+    async def _finish(self, run_id: uuid.UUID, report: ResearchReport, ctx: RunContext) -> RunStatus:
         outcome = await output_guardrails().run(Stage.OUTPUT, report)
-        async with self.sessions() as session, session.begin():
-            await repo.guardrail_events.record(session, outcome.findings, run_id=run_id)
+        findings = list(outcome.findings)
         if (blocking := outcome.blocking_result) is not None:
+            async with self.sessions() as session, session.begin():
+                await repo.guardrail_events.record(session, findings, run_id=run_id)
             return await self._fail(
                 run_id, FailureCode.GUARDRAIL_BLOCKED, f"{blocking.guardrail}: {blocking.reason}"
             )
-        final = ResearchReport.model_validate(outcome.value)
+        # citation_validity: drop [n] markers that point to sources this run never retrieved.
+        sources = ctx.tools.sources()
+        final, stats = validate_citations(ResearchReport.model_validate(outcome.value), sources)
+        if stats["invalid"]:
+            findings.append(
+                GuardrailResult(
+                    "citation_validity",
+                    Stage.OUTPUT,
+                    Action.REDACT,
+                    f"removed {stats['invalid']} citation(s) to sources the run never retrieved",
+                    replacement=None,
+                )
+            )
+        by_number = {s.number: s.id for s in sources}
         try:
             async with self.sessions() as session, session.begin():
-                await repo.reports.save(
-                    session, run_id, final, {"valid": 0, "invalid": 0, "uncited_paragraphs": 0}
+                await repo.guardrail_events.record(session, findings, run_id=run_id)
+                await repo.reports.save(session, run_id, final, stats)
+                await repo.sources.mark_cited(
+                    session, run_id, {by_number[c.number]: c.number for c in final.citations}
                 )
-                await repo.runs.update_usage(session, run_id, self._usage(tracker))
+                await repo.runs.update_usage(session, run_id, self._usage(ctx.budget))
                 await repo.runs.transition(session, run_id, RunStatus.DONE)
         except InvalidTransition:
             # Cancelled between the graph finishing and this write; cancellation wins.
@@ -277,6 +301,17 @@ class RunOrchestrator:
             log.exception(
                 "could not queue comparison evaluation", extra={"comparison_id": str(comparison_id)}
             )
+
+    def _options(self) -> ArchitectureOptions:
+        if self.runtime is None:
+            return ArchitectureOptions()
+        s = self.runtime.settings
+        return ArchitectureOptions(
+            worker_fanout=s.worker_fanout,
+            sources_per_question=s.sources_per_question,
+            critique_threshold=s.critique_threshold,
+            max_revisions=s.max_revisions,
+        )
 
     @staticmethod
     def _usage(tracker: BudgetTracker) -> dict[str, Any]:

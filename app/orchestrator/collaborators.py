@@ -50,3 +50,9 @@ class UnavailableTools:
 
     def notes_for(self, question: str | None = None) -> list[Any]:
         return []
+
+    def sources(self) -> list[Any]:
+        return []
+
+    def langchain_tools(self) -> list[Any]:
+        return []

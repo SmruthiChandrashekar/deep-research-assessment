@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.core.config import Settings
 from app.db.session import create_engine, create_sessionmaker
 from app.main import create_app
+from app.runtime import ResearchRuntime
 from app.worker.worker import Worker
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -73,6 +74,7 @@ def app_settings(database_url: str) -> Settings:
         rate_limit_per_minute=10_000,
         submit_rate_limit_per_minute=10_000,
         cancel_poll_seconds=0.05,
+        llm_retry_initial_seconds=0,
         worker_heartbeat_seconds=0.05,
         llm_provider="fake",
         judge_provider="fake",
@@ -94,8 +96,23 @@ async def client(
 
 
 @pytest.fixture
-def worker(app_settings: Settings, sessions: async_sessionmaker[AsyncSession]) -> Worker:
-    return Worker(app_settings, sessions, worker_id="test-worker", retry_base_delay_seconds=0)
+async def runtime(app_settings: Settings) -> AsyncIterator[ResearchRuntime]:
+    """Offline research runtime: fake model, fake web, no retry delays."""
+    rt = ResearchRuntime.build(app_settings)
+    await rt.start()
+    try:
+        yield rt
+    finally:
+        await rt.aclose()
+
+
+@pytest.fixture
+def worker(
+    app_settings: Settings, sessions: async_sessionmaker[AsyncSession], runtime: ResearchRuntime
+) -> Worker:
+    return Worker(
+        app_settings, sessions, runtime=runtime, worker_id="test-worker", retry_base_delay_seconds=0
+    )
 
 
 @pytest.fixture

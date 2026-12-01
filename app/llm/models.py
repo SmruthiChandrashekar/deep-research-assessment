@@ -19,22 +19,51 @@ from app.llm.routing import ModelRole, ModelTarget, Route, RoutingPolicy, Tier
 ModelBuilder = Callable[[ModelTarget, float], BaseChatModel]
 
 
+_FAMILIES = (
+    ("gpt-oss", "gpt-oss"),
+    ("gpt-", "gpt"),
+    ("llama", "llama"),
+    ("qwen", "qwen"),
+    ("mistral", "mistral"),
+    ("mixtral", "mistral"),
+    ("gemma", "gemma"),
+    ("gemini", "gemini"),
+    ("claude", "claude"),
+    ("deepseek", "deepseek"),
+)
+
+
+def model_family(model: str) -> str:
+    """Model family from its id (e.g. ``openai/gpt-oss-120b`` → ``gpt-oss``). The
+    judge-independence check compares families, so this must not depend on which
+    provider hosts the model."""
+    name = model.lower().rsplit("/", 1)[-1]
+    for marker, family in _FAMILIES:
+        if marker in name:
+            return family
+    return name.split("-")[0]
+
+
+def _target(provider: str, model: str, tier: Tier) -> ModelTarget:
+    return ModelTarget(provider, model, model_family(model), tier)
+
+
 def _targets(settings: Settings) -> dict[str, dict[str, ModelTarget]]:
     s = settings
     return {
         "groq": {
-            "strong": ModelTarget("groq", s.groq_strong_model, "llama", Tier.STRONG),
-            "fast": ModelTarget("groq", s.groq_fast_model, "llama", Tier.FAST),
+            "strong": _target("groq", s.groq_strong_model, Tier.STRONG),
+            "fast": _target("groq", s.groq_fast_model, Tier.FAST),
         },
         "openrouter": {
-            "strong": ModelTarget("openrouter", s.openrouter_model, "llama", Tier.STRONG),
-            "fast": ModelTarget("openrouter", s.openrouter_model, "llama", Tier.FAST),
-            "judge": ModelTarget("openrouter", s.openrouter_judge_model, "mistral", Tier.STRONG),
+            "strong": _target("openrouter", s.openrouter_model, Tier.STRONG),
+            "fast": _target("openrouter", s.openrouter_model, Tier.FAST),
+            "judge": _target("openrouter", s.openrouter_judge_model, Tier.STRONG),
         },
         "gemini": {
-            "strong": ModelTarget("gemini", s.gemini_model, "gemini", Tier.STRONG),
-            "fast": ModelTarget("gemini", s.gemini_model, "gemini", Tier.FAST),
-            "judge": ModelTarget("gemini", s.gemini_model, "gemini", Tier.STRONG),
+            "strong": _target("gemini", s.gemini_model, Tier.STRONG),
+            "fast": _target("gemini", s.gemini_model, Tier.FAST),
+            "judge": _target("gemini", s.gemini_model, Tier.STRONG),
         },
         "fake": {
             "strong": ModelTarget("fake", "fake-writer", "fake-writer", Tier.STRONG),
@@ -60,7 +89,16 @@ def policy_from_settings(settings: Settings) -> RoutingPolicy:
     ``RoutingPolicyError`` if the judge would share the writers' model family."""
     targets = _targets(settings)
     primary = settings.llm_provider
-    fallbacks = [p for p in ("groq", "openrouter", "gemini") if p != primary and _has_key(settings, p)]
+    judge_family = (
+        "fake-judge"
+        if settings.judge_provider == "fake"
+        else targets[settings.judge_provider].get("judge", targets[settings.judge_provider]["strong"]).family
+    )
+    fallbacks = [
+        p
+        for p in ("groq", "openrouter", "gemini")
+        if p != primary and _has_key(settings, p) and targets[p]["strong"].family != judge_family
+    ]
 
     def chain(tier: str) -> tuple[ModelTarget, ...]:
         if primary == "fake":
@@ -142,6 +180,9 @@ class ModelFactory:
         if target.provider == "groq":
             from langchain_groq import ChatGroq
 
+            # gpt-oss models reason before answering; those hidden tokens count against the
+            # free tier's tokens-per-minute limit, so keep reasoning short unless configured.
+            reasoning = s.groq_reasoning_effort if "gpt-oss" in target.model else None
             return ChatGroq(
                 model_name=target.model,
                 groq_api_key=s.groq_api_key,
@@ -149,6 +190,7 @@ class ModelFactory:
                 request_timeout=s.llm_timeout_seconds,
                 max_retries=0,
                 rate_limiter=limiter,
+                reasoning_effort=reasoning,
             )
         if target.provider == "gemini":
             from langchain_google_genai import ChatGoogleGenerativeAI
