@@ -303,6 +303,10 @@ What I'd do next, roughly in order of value:
   per-tenant budgets and rate limits (the rate limiter is per process today).
 - **Resume from checkpoints:** LangGraph checkpointing in Postgres, so a run retried
   after a crash continues from its last node instead of starting over.
+- **Read PDFs:** the fetcher reads web pages and plain text only, so PDF links (often
+  academic papers) are skipped and show as error spans ([ASSUMPTIONS.md A19](docs/ASSUMPTIONS.md)).
+  Add PDF text extraction (for example `pypdf`, in a thread) behind the same
+  size cap and quote check.
 - **A shared source cache** across runs (fetched pages and extracted notes keyed by
   URL and content hash), which cuts tokens for related questions.
 - **Human feedback** on reports, stored next to the judge's scores, to calibrate it.

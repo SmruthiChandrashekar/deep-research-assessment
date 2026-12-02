@@ -69,9 +69,10 @@ def is_provider_unusable(exc: BaseException) -> bool:
 
 
 # The provider checked the model's output and rejected it (Groq returns 400 with these
-# codes): the model ignored a forced tool call, or wrote JSON that fails the schema.
-# Sampling again usually works; the provider itself is healthy.
-_BAD_GENERATION_CODES = ("tool_use_failed", "json_validate_failed")
+# codes): the model ignored a forced tool call, wrote JSON that fails the schema, or
+# wrote prose where structured output was required. Sampling again usually works;
+# the provider itself is healthy.
+_BAD_GENERATION_CODES = ("tool_use_failed", "json_validate_failed", "output_parse_failed")
 
 
 def is_bad_generation(exc: BaseException) -> bool:

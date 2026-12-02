@@ -285,7 +285,7 @@ class _BadJsonThenOk(FakeChatModel):
 def test_bad_generations_are_retried_but_not_provider_failures():
     from app.llm.errors import is_bad_generation, is_provider_unusable, is_retryable
 
-    for code in ("json_validate_failed", "tool_use_failed"):
+    for code in ("json_validate_failed", "tool_use_failed", "output_parse_failed"):
         error = _BadRequest(f"Error code: 400 - {{'code': '{code}'}}")
         assert is_bad_generation(error)
         assert is_retryable(error)
