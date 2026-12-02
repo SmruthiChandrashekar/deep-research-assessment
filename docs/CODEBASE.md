@@ -189,6 +189,7 @@ Agents never import FastAPI; routes never call a model.
 | `agents/prompts.py` | Every system prompt, with a version tag (`PROMPT_VERSION`, now `agents-v2`: the ReAct prompt asks the agent to read 1–2 results after each search) so evaluations can tell prompt versions apart |
 | `agents/citations.py` | `validate_citations()`: removes `[n]` markers that point to sources the run never retrieved, rebuilds the citation list, counts valid, invalid and uncited paragraphs |
 | `agents/recorder.py` | `RunRecorder`: records each step as a database row and an OpenTelemetry span; `step()` context manager, `begin()`/`end()` for callbacks, parent tracking via a context variable, retry-safe numbering, truncation, `save_plan()`. Step input and output also become `research.input.*` / `research.output.*` span attributes, and runtime guardrail steps are counted |
+| `agents/architectures.ipynb` | Notebook that draws the three architectures' LangGraph graphs from their real wiring (empty nodes, so no models, keys or database). Run with the project's `.venv` kernel; images come from mermaid.ink, with the Mermaid source as an offline fallback. Kept out of the Docker image |
 
 ## `app/evaluation/`: scoring a comparison
 
